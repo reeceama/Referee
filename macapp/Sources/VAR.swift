@@ -340,6 +340,26 @@ final class VARModel: ObservableObject {
     @Published var changed = false
     /// What the current set is for, and its job description or audience.
     @Published var purpose = "viva"
+    /// Said when something chosen or dropped couldn't be read, rather than nothing happening.
+    @Published var notice: String?
+    /// Documents Referee has read in Overleaf, Google Docs or Word, newest first.
+    @Published var writing: [[String: Any]] = []
+
+    func loadWriting() async { writing = await API.getList("var/writing") }
+
+    /// Practise on one of those documents, from its sentences as last read.
+    func fromWriting(_ name: String, purpose: String) {
+        Task {
+            let found = await API.post("var/from-writing", ["document": name, "purpose": purpose], timeout: 15)
+            guard found?["ok"] as? Bool == true, let made = found?["name"] as? String else {
+                notice = "Couldn't read that document. Open it with Referee's panel showing, then try again."
+                return
+            }
+            if purpose != "viva" && side != "professional" { side = "professional" }
+            document = made
+            await reload()
+        }
+    }
     @Published var context = ""
     @Published var selected: String?
     private var current = ""
@@ -418,7 +438,10 @@ final class VARModel: ObservableObject {
         panel.allowsMultipleSelection = true
         panel.prompt = adding ? "Add" : "Practise on These"
         if purpose == "viva" {
-            panel.allowedContentTypes = [.init(filenameExtension: "tex")!, .zip]
+            // A write-up (LaTeX, the .zip from Overleaf, R Markdown, Quarto, a PDF or Word document), its
+            // code, or the project's folder.
+            panel.canChooseDirectories = true
+            panel.message = "Choose your write-up, its files, or the project's folder"
         } else {
             // A project folder or repository, or a report: its files' text is read.
             panel.canChooseDirectories = purpose == "interview"
@@ -472,8 +495,32 @@ final class VARModel: ObservableObject {
     /// Chosen or dropped .tex files or source .zips. A write-up can be several files (one per question,
     /// say), learnt and examined together, as a viva would.
     @discardableResult
+    /// Files kept online only (OneDrive, iCloud Drive, Google Drive) that aren't on this Mac yet: asked
+    /// to download, and named, so VAR says why it can't read them yet instead of failing.
+    static func onlineOnly(_ urls: [URL]) -> [URL] {
+        urls.filter { url in
+            // Kept online only: macOS marks the file "dataless" until its contents are downloaded.
+            var info = stat()
+            guard stat(url.path, &info) == 0, info.st_flags & UInt32(0x40000000) != 0 else { return false }   // SF_DATALESS
+            // Opening it through a file coordinator asks OneDrive, iCloud Drive or Google Drive to fetch it.
+            DispatchQueue.global(qos: .utility).async {
+                NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: nil) { _ in }
+            }
+            return true
+        }
+    }
+
     func open(_ urls: [URL], adding: Bool, purpose: String = "viva") -> Bool {
-        if purpose != "viva" {
+        let away = Self.onlineOnly(urls)
+        if !away.isEmpty {
+            notice = "\(away.map(\.lastPathComponent).joined(separator: ", ")) \(away.count == 1 ? "is" : "are") stored online only, so "
+                + "\(away.count == 1 ? "it's" : "they're") being downloaded to this Mac. Add \(away.count == 1 ? "it" : "them") again once "
+                + "the download finishes. If nothing happens, open OneDrive (or iCloud Drive) and choose Always Keep on This Device."
+            return true
+        }
+        // Anything besides LaTeX (R Markdown, a PDF, a project folder, code): read as text, as a GitHub
+        // repository is, the write-up first.
+        if purpose != "viva" || urls.contains(where: { !["tex", "zip"].contains($0.pathExtension.lowercased()) }) {
             Task { await openProject(urls, adding: adding, purpose: purpose) }
             return true
         }
@@ -483,7 +530,10 @@ final class VARModel: ObservableObject {
                   let latex = kind == "zip" ? Self.latex(inZip: url) : try? String(contentsOf: url, encoding: .utf8) else { return nil }
             return ["name": url.deletingPathExtension().lastPathComponent, "latex": latex]
         }
-        guard let first = added.first else { return false }
+        guard let first = added.first else {
+            notice = "Couldn't read any LaTeX from \(urls.map(\.lastPathComponent).joined(separator: ", "))."
+            return false
+        }
         let name = adding && !document.isEmpty ? document : (first["name"] ?? "Write-up") + ".tex"
         Task {
             _ = await API.post("var/files", ["document": name, "add": added, "project": project])
@@ -505,8 +555,15 @@ final class VARModel: ObservableObject {
                 added.append(["name": shown, "latex": "=== \(shown) ===\n" + text])
             }
         }
-        guard !added.isEmpty else { return }
-        if side != "professional" { side = "professional" }
+        guard !added.isEmpty else {
+            notice = "Couldn't read any text from \(urls.map(\.lastPathComponent).joined(separator: ", ")). VAR reads LaTeX, R Markdown, Quarto, Markdown, PDFs, Word documents, code and notebooks."
+            return
+        }
+        if purpose != "viva" && side != "professional" { side = "professional" }
+        // A write-up before the code it reports on, as for a GitHub repository.
+        let writeUp = { (f: [String: String]) in
+            (f["latex"] ?? "").contains("\\documentclass") || [".tex", ".rmd", ".qmd", ".pdf", ".docx"].contains { (f["name"] ?? "").lowercased().hasSuffix($0) } }
+        if purpose == "viva" { added.sort { writeUp($0) && !writeUp($1) } }
         let name = adding && !document.isEmpty ? document : (urls.first?.deletingPathExtension().lastPathComponent ?? "Project")
         _ = await API.post("var/files", ["document": name, "add": added, "project": project, "purpose": purpose], timeout: 15)
         document = name
@@ -560,6 +617,14 @@ enum VARPurpose {
     static func mock(_ purpose: String) -> String {
         ["interview": "Mock interview", "briefing": "Mock Q&A"][purpose] ?? "Mock viva"
     }
+    /// The occasion itself, in a sentence: "viva", "interview", "Q&A".
+    static func noun(_ purpose: String) -> String {
+        ["interview": "interview", "briefing": "Q&A"][purpose] ?? "viva"
+    }
+    /// With its article: "a viva", "an interview", "a Q&A".
+    static func aNoun(_ purpose: String) -> String {
+        (purpose == "interview" ? "an " : "a ") + noun(purpose)
+    }
     static func context(_ purpose: String) -> String {
         ["interview": "Job description", "briefing": "Audience"][purpose] ?? "Project brief"
     }
@@ -587,6 +652,22 @@ struct VARView: View {
     @State private var scheme = false
     @State private var deleting = false
 
+    /// What can be practised on: a document Referee has read in an editor, or a file or folder.
+    @ViewBuilder private func addChoices(_ purpose: String) -> some View {
+        if !model.writing.isEmpty {
+            SwiftUI.Section("From your writing") {
+                ForEach(Array(model.writing.prefix(12).enumerated()), id: \.offset) { _, doc in
+                    let editor = doc["editor"] as? String ?? ""
+                    Button((doc["title"] as? String ?? "") + (editor.isEmpty ? "" : " · \(editor)")) {
+                        model.fromWriting(doc["document"] as? String ?? "", purpose: purpose)
+                    }
+                }
+            }
+            Divider()
+        }
+        Button("Choose a file or folder") { model.chooseFile(purpose: purpose) }
+    }
+
     var body: some View {
         GeometryReader { space in
             HStack(spacing: 0) {
@@ -605,7 +686,7 @@ struct VARView: View {
                               action: ("Add a project for an interview", { model.chooseFile(purpose: "interview") }))
                 } else if model.document.isEmpty {
                     EmptyPage(symbol: "tv", title: "Nothing to practise yet",
-                              message: "Open your write-up in Overleaf with the Referee panel showing, or choose or drop in .tex files or the .zip from Overleaf’s Download as source. Its concepts and arguments, and topics around them, become questions to learn from, saved for next time.",
+                              message: "Choose or drop in your write-up (LaTeX or Overleaf’s .zip, Word, PDF, R Markdown, Quarto) or its project’s folder, or pick from ＋ a document Referee has read in Overleaf, Google Docs or Word. Its concepts and arguments, and topics around them, become questions to learn from, saved for next time.",
                               action: ("Choose a file", { model.chooseFile() }))
                 } else if model.state == "building" {
                     EmptyPage(symbol: "tv", title: "Writing your questions",
@@ -613,7 +694,7 @@ struct VARView: View {
                               action: nil)
                 } else if model.topics.isEmpty {
                     EmptyPage(symbol: "tv", title: "No questions yet",
-                              message: model.state == "no_api_key" ? "VAR needs your Claude key, in Settings → Integrations." : "Writing the questions didn’t finish. Try again.",
+                              message: model.state == "no_api_key" ? keyProblem("no_api_key")! : "Writing the questions didn’t finish. Try again.",
                               action: ("Write questions", { model.rebuild() }))
                 } else {
                     EmptyPage(symbol: "tv", title: "Choose something to learn",
@@ -622,7 +703,11 @@ struct VARView: View {
                 }
             }
         }
+        .task { await model.loadWriting() }
         .dropDestination(for: URL.self) { urls, _ in model.open(urls, adding: false) }
+        .alert(model.notice ?? "", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
+            Button("OK") { model.notice = nil }
+        }
         .onAppear { model.load() }
         .onChange(of: model.filter) { _, _ in Task { await model.reload() } }
         .onChange(of: model.document) { _, _ in model.selected = nil; Task { await model.loadItems() } }
@@ -635,15 +720,15 @@ struct VARView: View {
             .pickerStyle(.segmented).labelsHidden().fixedSize()
             if model.professional {
                 Menu {
-                    Button("Job interview") { model.chooseFile(purpose: "interview") }
-                    Button("Presentation or Q&A") { model.chooseFile(purpose: "briefing") }
+                    Menu("Job interview") { addChoices("interview") }
+                    Menu("Presentation or Q&A") { addChoices("briefing") }
                 } label: { HeaderIcon("doc.badge.plus") }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().menuOrder(.fixed)
                     .help("Practise for a job interview or a presentation")
             } else {
-                Button { model.chooseFile(purpose: "viva") } label: { HeaderIcon("doc.badge.plus") }
-                    .buttonStyle(.borderless)
-                    .help("Practise on .tex files or an Overleaf source .zip")
+                Menu { addChoices("viva") } label: { HeaderIcon("doc.badge.plus") }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().menuOrder(.fixed)
+                    .help("Practise on your write-up")
             }
         }
     }
@@ -1268,7 +1353,7 @@ struct Practice: View {
                 (followVoice.text, followVoice.pictures) = ("", [])
                 saveChecked()
             } else {
-                problem = found?["reason"] as? String == "no_api_key" ? "VAR needs your Claude key, in Settings → Integrations." : "Couldn’t check the answer. Try again."
+                problem = keyProblem(found?["reason"] as? String) ?? "Couldn’t check the answer. Try again."
             }
         }
     }
@@ -1292,7 +1377,7 @@ struct Practice: View {
             } else {
                 conversation.removeLast()
                 (voice.text, voice.pictures) = (text, pictures)
-                problem = found?["reason"] as? String == "no_api_key" ? "VAR needs your Claude key, in Settings → Integrations." : "Couldn’t get a reply. Try again."
+                problem = keyProblem(found?["reason"] as? String) ?? "Couldn’t get a reply. Try again."
             }
         }
     }
@@ -1425,7 +1510,7 @@ struct Practice: View {
                 grades[task] = found?["grade"] as? Int
                 done()
             } else {
-                problem = found?["reason"] as? String == "no_api_key" ? "VAR needs your Claude key, in Settings → Integrations." : "Couldn’t check the answer. Try again."
+                problem = keyProblem(found?["reason"] as? String) ?? "Couldn’t check the answer. Try again."
             }
         }
     }
@@ -1479,7 +1564,7 @@ struct MockViva: View {
                 Text("Paused at \(clock). The question is hidden until you carry on.").foregroundStyle(.secondary).padding(.top, 8)
                 HStack(spacing: 8) {
                     Button("Resume") { resume() }.glassButton().keyboardShortcut(.defaultAction)
-                    Button("End viva") { paused = nil; finish() }.glassButton()
+                    Button("End \(VARPurpose.noun(purpose))") { paused = nil; finish() }.glassButton()
                 }
                 .padding(.top, 8)
             } else if index < questions.count {
@@ -1500,7 +1585,7 @@ struct MockViva: View {
                     .onAppear { transcriber.question = Self.vocabulary(question) }
                     .onChange(of: index) { transcriber.question = Self.vocabulary(questions[index]) }
                 HStack(spacing: 8) {
-                    Button("End viva") { finish() }.glassButton()
+                    Button("End \(VARPurpose.noun(purpose))") { finish() }.glassButton()
                     Button("Pause") { transcriber.stop(); paused = Date() }.glassButton()
                     Spacer()
                     if busy { ProgressView().controlSize(.small) }
@@ -1510,7 +1595,7 @@ struct MockViva: View {
             }
         }
         .task { transcriber.keeping = true; await start() }
-        .alert("Start the mock viva?", isPresented: $asking) {
+        .alert("Start the \(VARPurpose.mock(purpose).lowercased())?", isPresented: $asking) {
             Button("Start") { begin() }
             Button("Not now", role: .cancel) {}
         } message: {
@@ -1570,7 +1655,7 @@ struct MockViva: View {
         let seconds = report["seconds"] as? Int ?? 0
         Text("\(VARPurpose.mock(purpose)) · \(seconds / 60) min \(seconds % 60) s").font(Scaled.style(11, .regular)).foregroundStyle(.secondary)
         Text("Band \(report["band"] as? String ?? "")").font(Fonts.heading(28, .regular))
-        Text("Out of 10, against what a viva usually expects.").font(Scaled.style(11, .regular)).foregroundStyle(.secondary)
+        Text("Out of 10, against what \(VARPurpose.aNoun(purpose)) usually expects.").font(Scaled.style(11, .regular)).foregroundStyle(.secondary)
         VStack(alignment: .leading, spacing: 6) {
             ForEach(report["strong"] as? [String] ?? [], id: \.self) { line in
                 Label { MarkdownView(text: line) } icon: { Image(systemName: "checkmark").foregroundStyle(.green) }
@@ -1594,7 +1679,7 @@ struct MockViva: View {
         let done = answers.count
         return done > 0
             ? "You’re \(done) of \(questions.count) questions in. It carries on from the next one, with the clock where it stopped."
-            : "\(questions.count) questions, in a viva’s order, usually 5 to 10 minutes. The clock starts when you do."
+            : "\(questions.count) questions, in \(VARPurpose.aNoun(purpose))’s order, usually 5 to 10 minutes. The clock starts when you do."
     }
 
     private func start() async {
@@ -1606,7 +1691,7 @@ struct MockViva: View {
             index = min(answers.count, max(0, questions.count - 1))
             asking = true
         } else {
-            problem = found?["reason"] as? String == "no_api_key" ? "VAR needs your Claude key, in Settings → Integrations." : "Couldn't start the viva. Try again."
+            problem = keyProblem(found?["reason"] as? String) ?? "Couldn't start the \(VARPurpose.mock(purpose).lowercased()). Try again."
         }
     }
 
@@ -1642,7 +1727,7 @@ struct MockViva: View {
             let found = await API.post("var/viva/finish", ["id": viva?["id"] as? String ?? "", "answers": answers,
                                                           "seconds": Int(Date().timeIntervalSince(started))], timeout: 90)
             busy = false
-            if found?["ok"] as? Bool == true { report = found } else { problem = "Couldn't assess the viva. Try again."; viva = nil }
+            if found?["ok"] as? Bool == true { report = found } else { problem = keyProblem(found?["reason"] as? String) ?? "Couldn't assess the \(VARPurpose.mock(purpose).lowercased()). Try again."; viva = nil }
         }
     }
 }
@@ -1875,8 +1960,7 @@ struct BriefSheet: View {
                 scheme = found?["scheme"] as? String ?? scheme
                 await picture(found?["parts"] as? [[String: Any]] ?? [])
             } else {
-                problem = ["no_api_key": "Needs your Claude key, in Settings → Integrations.",
-                           "no_credit": "Your Anthropic account is out of credit. Add credit at console.anthropic.com, then try again."][found?["reason"] as? String ?? ""]
+                problem = keyProblem(found?["reason"] as? String) ?? ["no_credit": "Your Anthropic account is out of credit. Add credit at console.anthropic.com, then try again."][found?["reason"] as? String ?? ""]
                     ?? "Couldn’t read them. Try again."
             }
         }
@@ -2091,6 +2175,7 @@ struct GitHubRepositories: View {
                          : "Professional").font(Scaled.style(11, .regular))
                 }
                 .menuStyle(.button).buttonStyle(.plain).foregroundStyle(.secondary).fixedSize()
+                .menuOrder(.fixed)
             }
         }
         .padding(.vertical, 3)
@@ -2109,5 +2194,15 @@ struct GitHubRepositories: View {
             busy = nil
             await load()
         }
+    }
+}
+
+
+/// What to say when Claude can't be asked: no key or sign-in, or the key rejected.
+func keyProblem(_ reason: String?) -> String? {
+    switch reason {
+    case "no_api_key": return "VAR needs Claude: add your key, or sign in with the ant command-line tool, in Settings → Integrations."
+    case "bad_api_key": return "Claude rejected your key. It may have expired or been revoked: add a new one in Settings → Integrations."
+    default: return nil
     }
 }
