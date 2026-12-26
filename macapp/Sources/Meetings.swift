@@ -14,7 +14,7 @@ struct Meeting: Codable, Identifiable, Equatable {
         var done = false
         var notes: String? = nil   // optional, so action points saved before notes still read
         var send_files: [String]? = nil   // meeting attachments to send with its Todoist task
-        var details: TaskDetails? = nil    // date, priority, labels, reminders and so on, for the to-do app
+        var details: TaskDetails? = nil    // when to do it, priority, labels, reminders and so on, for the to-do app
     }
 
     var id = UUID().uuidString

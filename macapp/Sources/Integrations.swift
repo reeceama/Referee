@@ -90,7 +90,7 @@ struct IntegrationsView: View {
             }
             if part == .apps {
             AIAppsSection()
-            section("Obsidian", footer: "Referee writes your reading notes (one file per source, with links that open it at the page), meeting notes, and a page for each project (dates, open tasks, decisions) into this folder as Markdown, and keeps them up to date. Edits made to these files in Obsidian are overwritten, so keep your own notes in your own files.") {
+            section("Obsidian", footer: "Referee writes your reading notes (one file per source, with links that open it at the page) and meeting notes into this folder as Markdown, and keeps them up to date. Edits made to these files in Obsidian are overwritten, so keep your own notes in your own files.") {
                 row("Obsidian folder", last: true) {
                     folderControl($obsidianFolder) { WordSettings.obsidianFolder = $0 }
                 }

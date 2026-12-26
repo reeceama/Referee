@@ -1267,7 +1267,7 @@ struct TodoistView: View {
     private static var made: [String: NSWindow] = [:]
 
     /// The parts of the main window: opening one opens the main window there.
-    static let sections: Set<String> = ["library", "evidence", "notes", "meetings", "calendar", "ai-use", "scout", "linesman", "var", "settings"]
+    static let sections: Set<String> = ["library", "evidence", "notes", "meetings", "calendar", "ai-use", "scout", "var", "settings"]
 
     static func open(_ id: String) {
         var id = id
