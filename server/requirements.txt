@@ -2,7 +2,7 @@ fastapi
 uvicorn
 trafilatura
 onnxruntime
-tokenizers
+tokenizers<1   # 1.0 dropped enable_truncation, which embeddings.py uses
 huggingface_hub
 numpy
 anthropic
