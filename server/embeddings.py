@@ -2,7 +2,7 @@
 
 The same vectors as the PyTorch and fastembed versions (they agree to within 1e-6), with the
 memory kept low: passages are embedded a few at a time, and ONNX Runtime's scratch arena is
-off, so working memory is returned after each batch. Works on macOS, Windows and Linux.
+off, so working memory is returned after each batch. Works on macOS and Linux.
 """
 
 import os
@@ -33,11 +33,7 @@ def model_folder() -> Path:
     files are opened directly, without loading the download library (~25 MB).
     """
 
-    if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Referee"
-    else:
-        base = Path.home() / ".referee"
-    cache = base / "models"
+    cache = Path.home() / ".referee" / "models"
     for snapshot in sorted((cache / f"models--{MODEL.replace('/', '--')}" / "snapshots").glob("*")):
         if all((snapshot / name).exists() for name in FILES):
             return snapshot
@@ -132,9 +128,8 @@ class LazyEmbedder:
 
     def start(self):
 
-        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         self.process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--serve"],
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=flags)
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
     def stop(self):
 

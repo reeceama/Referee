@@ -48,7 +48,8 @@
 
   // Asks page.js to insert a citation, and waits for how it went ("ok", "editing", ...).
   let nextId = 0;
-  function insertCite(sentence, key, auto) {
+  // With a note ("Theorem 7.13"), the sentence's own citation of the key gets it in its brackets instead.
+  function insertCite(sentence, key, auto, note) {
     const id = ++nextId;
     return new Promise((resolve) => {
       const listen = (event) => {
@@ -58,7 +59,7 @@
         resolve(event.data.outcome);
       };
       window.addEventListener("message", listen);
-      window.postMessage({ referee: "overleaf-insert", id, line: lines[sentence], sentence, key, auto }, location.origin);
+      window.postMessage({ referee: "overleaf-insert", id, line: lines[sentence], sentence, key, auto, note }, location.origin);
       setTimeout(() => { window.removeEventListener("message", listen); resolve("no answer"); }, 3000);
     });
   }
@@ -123,10 +124,10 @@
     }
     const stated = new Set(stated_.map((s) => s.statement));
     for (const statement of Object.keys(compared)) if (!stated.has(statement)) delete compared[statement];
-    for (const { sentence, keys } of fresh) {
+    for (const { sentence, keys, bare } of fresh) {
       const result = await ask({ type: "check", body: { sentence, document: `${document.title.replace(/ - Overleaf.*$/, "")} (Overleaf)` } });
       if (!result || result.error) break;  // server not running: try again after the next change
-      results[sentence] = { keys, result };
+      results[sentence] = { keys, bare, result };
       render(found);
     }
     // Forget sentences that are no longer in the file, so the panel matches what's written.
@@ -137,7 +138,7 @@
     if (removed.length && sameFile(previous, latest)) await ask({ type: "claims/current", body: { removed } });
     previous = latest;
     for (const sentence of removed) delete results[sentence];
-    for (const { sentence, keys } of found) if (results[sentence]) results[sentence].keys = keys;
+    for (const { sentence, keys, bare } of found) if (results[sentence]) Object.assign(results[sentence], { keys, bare });
     if (alive()) chrome.storage.local.set({ [memory]: { results, compared, library, ignoredNotation } }).catch(() => {});
     running = false;
     render(found);
@@ -181,7 +182,7 @@
   const title = (source) => (namesByUrl[source?.url] || source?.title || source?.url || "a source").replace(/\s+[-|–—]\s+[^-|–—]+$/, "");
 
   // What a checked sentence needs telling, if anything: [kind, message, key to copy].
-  function findings(keys, result) {
+  function findings(keys, result, bare = []) {
     const out = [];
     if (!result.match) {
       if (result.needs_source && !keys.length) {
@@ -198,9 +199,12 @@
       if (!keys.length) out.push(["good", `Supported by ${title(source)}. Cite it:`, key, null, null, true]);
       else if (key && !keys.includes(key)) out.push(["warn", `You cite ${keys.join(", ")}, but the reading that supports this is ${title(source)}.`, key]);
       else out.push(["good", `Supported by ${title(source)}${keys.length ? ", which you cite" : ""}.`]);
+      // Cited with no theorem or page: the one Evidence found, to put in the brackets.
+      if (key && bare.includes(key) && result.precise) out.push(["quote", `${result.precise} of ${title(source)} backs it. The citation gives no theorem or page.`, null, null, null, false, { key, note: result.precise }]);
       if (result.noted === false) out.push(["quote", `Not in your notes${result.page ? `: page ${result.page} of ${title(source)}` : ""}.`]);
     }
     if (result.misquote) out.push(["warn", `This quotation doesn't match the source. It says: “${result.quote}”`]);
+    if (result.overstated) out.push(["warn", `Stated more strongly than the source. ${result.overstated} It says: “${result.quote}”`]);
     if (result.too_close) out.push(["warn", "Very close to the source's wording. Consider quoting or rephrasing."]);
     for (const figure of result.wrong_numbers || []) out.push(["warn", `“${figure}” doesn't appear in the source.`]);
     if (result.together_with) out.push(["warn", `Combines two sources: also cite ${title(result.together_with.source)}.`, keysByUrl[result.together_with.source?.url]]);
@@ -229,7 +233,7 @@
     button, a { font: inherit; font-size: 12px; margin-left: 4px; }
     button.ignore { opacity: 0.7; font-size: 11px; }
     code { font-size: 12px; background: #f2f2f7; padding: 1px 4px; border-radius: 4px; }
-    @media (prefers-color-scheme: dark) { .box { background: #2c2c2e; color: #f5f5f7; } .item { border-color: #3a3a3c; } code { background: #3a3a3c; } a { color: #64d2ff; } }
+    @media (prefers-color-scheme: dark) { .box { background: #1e1e1e; color: #f5f5f7; box-shadow: 0 0 0 1px rgba(255,255,255,.12), 0 4px 20px rgba(0,0,0,.4); } .item { border-color: rgba(255,255,255,.08); } .sentence, .quote, .hint, h3 { color: #aeaeb2; } code { background: rgba(255,255,255,.1); } a { color: #64d2ff; } }
   </style><div class="box closed"><header><span>Referee</span><span class="count"></span></header><div class="hint" hidden>New citations show as “?” until refs.bib has them: export it from Referee's Library and upload it to Overleaf.</div><div class="list"></div></div>`;
   document.documentElement.append(host);
   // KaTeX's styles in the panel, so sentences show their maths typeset.
@@ -256,7 +260,7 @@
       const r = results[s].result;
       const same = r.match && r.statement && previous && previous.r.statement === r.statement
         && previous.r.source?.url === r.source?.url && previous.r.page === r.page;
-      const notes = findings(results[s].keys, r);
+      const notes = findings(results[s].keys, r, results[s].bare);
       if (same) {
         const group = claims[claims.length - 1];
         group[0] = `${group[0]} ${s}`;
@@ -334,7 +338,7 @@
         });
         quoted.append(" ", ignore);
       }
-      for (const [kind, message, key, search, bibtex, insertable] of notes) {
+      for (const [kind, message, key, search, bibtex, insertable, precise] of notes) {
         const note = document.createElement("div");
         note.className = `note ${kind}`;
         Maths.fill(note, message);
@@ -357,6 +361,18 @@
             });
             note.append(add);
           }
+        }
+        if (precise) {
+          const cite = `\\cite[${precise.note}]{${precise.key}}`;
+          const use = document.createElement("button");
+          use.textContent = `Use ${cite}`;
+          use.title = "Puts it in place of the citation in this sentence";
+          use.addEventListener("click", async () => {
+            const outcome = await insertCite(sentence, precise.key, false, precise.note);
+            use.textContent = outcome === "ok" ? "Changed" : "Couldn't find it";
+            use.disabled = true;
+          });
+          note.append(" ", use);
         }
         if (bibtex) {
           const copy = document.createElement("button");

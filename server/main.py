@@ -1,9 +1,13 @@
+import anthropic
 import json
+import urllib.parse
 import re
 import uuid
+import zipfile
 import threading
+import subprocess
 import time
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import List, Optional
 
@@ -14,7 +18,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
  
-import anthropic
 import base64
 
 from extract import extract_page
@@ -35,6 +38,7 @@ import citations
 import statements
 from meetings import Meetings
 from ai_log import AILog
+from past_feedback import PastFeedback
 from notes import Notes
 import todoist
 import tasks
@@ -246,6 +250,7 @@ class MoveRequest(BaseModel):
 
 class CaptureUrlRequest(BaseModel):
     url: str
+    project: str = ""   # which project it's added to (the Library's, when dropped there); else the current one
 
 
 class FeedbackRequest(BaseModel):
@@ -308,7 +313,7 @@ def capture_pdf(req: CapturePdfRequest):
         return {"ok": False, "reason": str(e)}
     if req.title and not metadata.get("title"):
         metadata["title"] = req.title
-    enrich(metadata, " ".join(text for text, _ in passages[:5]))
+    enrich(metadata, " ".join(text for text, _ in passages[:5]), pdf=True)
     stamp(metadata, req.project)
     texts, pages = [text for text, _ in passages], [page for _, page in passages]
     # PDF text scrambles maths: use the paper's LaTeX or HTML version when there is one.
@@ -464,6 +469,8 @@ def check(req: CheckRequest):
         verdict["cite"] = in_text_citation(verdict["source"], verdict.get("page"))
         # "Definition 4.42": lets the panel count neighbouring sentences on one statement as one claim.
         verdict["statement"] = statement_for(verdict["source"]["url"], verdict.get("quote") or "", verdict.get("page")) or ""
+        # What to put in a citation's brackets, "Theorem 7.13" or "p. 211", for a citation that gives neither.
+        verdict["precise"] = verdict["statement"] or (f"p. {printed}" if (printed := printed_page(verdict["source"]["url"], verdict.get("page"))) else "")
         keep(verdict["source"]["url"])  # cited sources are kept automatically
     # verdict includes "label": "supports" or "contradicts" - Word handles both
     return {"match": True, **verdict}
@@ -812,7 +819,23 @@ todoist_sync.start()
 
 @app.get("/tasks")
 def tasks_status():
-    return todoist_sync.status()
+    # Also which task details the chosen app takes, and where reminders go ("app" or "calendar").
+    return {**todoist_sync.status(), "fields": tasks.fields(tasks.chosen_app()), "reminders_to": tasks.reminders_to()}
+
+
+@app.post("/tasks/reminders")
+def tasks_reminders(body: dict):
+    # Where a task's reminders go: "app" (the to-do app) or "calendar" (alerts in Referee's calendar, which
+    # Fantastical and Apple Calendar show). The calendar is switched on with it.
+    to = "calendar" if body.get("to") == "calendar" else "app"
+    config_path = Path.home() / ".referee" / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+    config["task_reminders"] = to
+    config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    if to == "calendar" and not _calendar_feed_on():
+        calendar_feed_path.write_text(json.dumps({"on": True}), encoding="utf-8")
+    todoist_sync.soon()
+    return tasks_status()
 
 
 @app.post("/tasks")
@@ -972,6 +995,113 @@ def set_project_deadline(body: dict):
     return {"ok": True}
 
 
+# Deadlines in a calendar: every active project's due date and named deadlines, which the Mac app puts
+# into a calendar of their own ("Referee", in iCloud when it's used), so they reach Fantastical
+# and Calendar on every device. Off until switched on in Settings. The app gives each event alerts two weeks
+# and one week before, which the calendar app raises: Referee sends no notifications of its own.
+calendar_feed_path = paths.data("calendar-feed.json")
+
+
+def _calendar_feed_on() -> bool:
+    try:
+        return bool(json.loads(calendar_feed_path.read_text(encoding="utf-8")).get("on"))
+    except (OSError, ValueError):
+        return False
+
+
+@app.get("/calendar-feed")
+def calendar_feed_settings():
+    return {"on": _calendar_feed_on()}
+
+
+@app.post("/calendar-feed")
+def set_calendar_feed(body: dict):
+    calendar_feed_path.write_text(json.dumps({"on": bool(body.get("on"))}), encoding="utf-8")
+    return calendar_feed_settings()
+
+
+_calendar_status: dict = {}
+
+
+@app.post("/calendar-feed/status")
+def calendar_feed_status(body: dict):
+    # From the Mac app after each update: the calendar accounts it sees, where the calendar is, any problem.
+    _calendar_status.clear()
+    _calendar_status.update(body, at=time.time())
+    return {"ok": True}
+
+
+@app.get("/calendar-feed/status")
+def get_calendar_feed_status():
+    return _calendar_status
+
+
+@app.get("/calendar-feed/events")
+def calendar_feed_events():
+    # [{"uid", "title", "date", "time"}]: "time" is "HH:MM", or null for an all-day event.
+    import hashlib
+    events = []
+
+    def event(key: str, title: str, day: Optional[str], at: Optional[str], submitted: Optional[str]):
+        try:
+            when = date.fromisoformat((day or "")[:10])
+        except ValueError:
+            return
+        at = f"{int(at.split(':')[0]):02d}:{at.split(':')[1]}" if at and re.fullmatch(r"\d{1,2}:\d{2}", at) else None
+        events.append({"uid": hashlib.sha1(key.encode()).hexdigest(), "title": title + (" (submitted)" if submitted else ""),
+                       "date": when.isoformat(), "time": at})
+
+    archived = set(reading.archived)
+    for project, due in project_dues().items():
+        if not project or project in archived or project not in reading.projects:
+            continue
+        event(f"{project}:due", f"{project} due", due.get("date"), due.get("time"), due.get("submitted"))
+        for deadline in due.get("deadlines") or []:
+            event(f"{project}:{deadline.get('id')}", f"{project}: {deadline.get('name') or 'Deadline'}",
+                  deadline.get("date"), deadline.get("time"), deadline.get("submitted"))
+    # Tasks marked as submissions: on their "by when" date (at their time, if they have one), named after their
+    # project, with the deadline alerts; "(submitted)", without alerts, once ticked off.
+    for m in meetings.all():
+        if m.get("project") in archived:
+            continue
+        for a in m.get("actions", []):
+            details = a.get("details") or {}
+            # Its by-when date, or else the date to do it on.
+            due = tasks.due_date(a.get("due") or "") or tasks.due_date(details.get("date") or "")
+            if details.get("submission") and due:
+                event(f"submission:{a.get('id')}", f"{m.get('project') or 'Referee'}: {a.get('text') or 'Submission'}",
+                      due.date().isoformat(), details.get("deadline_time"), "yes" if a.get("done") else None)
+    # Tasks' reminders, when they go to the calendar: an event at the task's time (or its deadline at 9:00),
+    # with an alert for each reminder: minutes before, or arriving at or leaving a place.
+    if tasks.reminders_to() == "calendar":
+        mine = todoist.your_name()
+        for m in meetings.all():
+            if m.get("project") in archived:
+                continue
+            for a in m.get("actions", []):
+                details = a.get("details") or {}
+                if a.get("done") or not details.get("reminders") or not todoist.is_mine(a.get("who", ""), mine):
+                    continue
+                day, at = details.get("date") or (a.get("due") or "")[:10], details.get("time") or ("09:00" if not details.get("date") else None)
+                event(f"task:{a.get('id')}", a.get("text") or "Task", day, at or "09:00", None)
+                if events and events[-1]["uid"] == hashlib.sha1(f"task:{a.get('id')}".encode()).hexdigest():
+                    events[-1]["alarms"] = details["reminders"]
+    return events
+
+
+# Documents written in Apple Pages: the Mac app sends the front document's text (pages_doc.py).
+from pages_doc import PagesDocuments
+pages_documents = PagesDocuments(paths.data("pages-documents.json"),
+                                 check=lambda sentence, document: check(CheckRequest(sentence=sentence, document=document)),
+                                 forget=lambda gone: claim_log.forget_sentences(gone))
+
+
+@app.post("/pages/document")
+def pages_document(body: dict):
+    # {"title", "text"}: the document as it is now. Returns what's been checked so far, in the order written.
+    return pages_documents.update(body.get("title") or "Untitled", body.get("text") or "")
+
+
 @app.get("/todoist/dated")
 def todoist_dated():
     return todoist.dated()
@@ -1060,11 +1190,68 @@ def delete_ai_use(id: str):
     return {"ok": ai_log.delete(id)}
 
 
+@app.post("/ai-log/import/read")
+def read_chat_export(body: dict):
+    # {"path"}: the chats in a Claude or ChatGPT export, each marked if it's already in the log.
+    import chat_import
+    try:
+        chats = chat_import.read(body.get("path") or "")
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        return {"ok": False, "reason": "not_an_export"}
+    done = {e.get("chat") for e in ai_log.items if e.get("chat")}
+    return {"ok": True, "chats": [{**c, "imported": c["id"] in done} for c in chats]}
+
+
+@app.post("/ai-log/import")
+def import_chats(body: dict):
+    # {"path", "project", "ids"}: an entry for each chat ticked, to be completed by the person.
+    import chat_import
+    try:
+        chats = {c["id"]: c for c in chat_import.read(body.get("path") or "")}
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        return {"ok": False, "reason": "not_an_export"}
+    done = {e.get("chat") for e in ai_log.items if e.get("chat")}
+    project = library_project(body.get("project")) or ""
+    added = [ai_log.save({"project": project, "date": c["date"] or None, "tool": c["tool"], "version": c["version"],
+                          "purpose": c["title"], "prompt": c["prompt"], "response": c["response"], "chat": c["id"]})
+             for i in body.get("ids") or [] if (c := chats.get(i)) and i not in done]
+    return {"ok": True, "added": len(added), "ids": [e["id"] for e in added]}
+
+
+# Feedback received on past work, and the points that keep coming up (past_feedback.py).
+past_feedback = PastFeedback(paths.data("past-feedback.json"))
+
+
+@app.get("/past-feedback")
+def list_past_feedback(project: str = "all"):
+    return unarchived(past_feedback.all(library_project(project)), library_project(project))
+
+
+@app.post("/past-feedback")
+def save_past_feedback(entry: dict):
+    return past_feedback.save(entry)
+
+
+@app.delete("/past-feedback")
+def delete_past_feedback(id: str):
+    recently_deleted.deleted("feedback", next((f for f in past_feedback.items if f["id"] == id), None))
+    return {"ok": past_feedback.delete(id)}
+
+
+@app.get("/past-feedback/recurring")
+def recurring_feedback():
+    # Across all your work (archived projects left out): points made in more than one piece of feedback.
+    from embeddings import embed
+    active = None if not reading.archived else [p for p in {f.get("project") or "" for f in past_feedback.items}
+                                                    if p not in set(reading.archived)]
+    return past_feedback.recurring(embed, active)
+
+
 @app.get("/ai-log/declaration")
 def ai_declaration(project: str = "all"):
     chosen = "*" if project == "all" else library_project(project)  # all projects: the default wording
     own = chosen == "*" or chosen in ai_log.templates
-    return {"text": ai_log.declaration(chosen, referee_checks(None if chosen == "*" else chosen)),
+    return {"text": ai_log.declaration(chosen, referee_checks(None if chosen == "*" else chosen) if ai_log.lists_referee(chosen) else 0),
             **ai_log.template(chosen), "own": own}
 
 
@@ -1077,9 +1264,10 @@ def set_ai_template(body: dict):
                                body.get("used", ""), body.get("unused", ""))
 
 
-def referee_use(project: Optional[str]) -> list:
-    # Referee's own claim checks are AI use too: listed once, with the model that made them.
-    if not referee_checks(project):
+def referee_use(project: Optional[str], always: bool = False) -> list:
+    # Referee's own claim checks are AI use too: listed once, with the model that made them, unless the
+    # person has removed it from this project's disclosure. How its results were checked is theirs to say.
+    if not referee_checks(project) or (not always and not ai_log.lists_referee(project)):
         return []
     # Not when the person has logged Referee's checks themselves, so they aren't listed twice.
     if any("referee" in f"{e.get('tool', '')} {e.get('purpose', '')}".lower() for e in ai_log.all(project)):
@@ -1087,12 +1275,20 @@ def referee_use(project: Optional[str]) -> list:
     chosen = local_models.settings()
     model = {"ollama": chosen["ollama_model"], "openai": "OpenAI " + cloud_models.model("openai")}.get(chosen["provider"], "Claude Haiku 5.5 and Sonnet 5.5")
     return [{"tool": "Referee", "version": model, "purpose": "checking that my sources support my claims",
-             "checked": "reviewed each issue it raised against the source"}]
+             "checked": ""}]
+
+
+def shown_disclosure(project: str, format: Optional[str] = None) -> dict:
+    # "referee": its own row and whether it's in the disclosure; null when it isn't listed automatically.
+    row = referee_use(project, always=True)
+    return {**ai_log.disclosure(project, referee_use(project), format),
+            "referee": {"name": f"{row[0]['tool']}, {row[0]['version']}", "purpose": row[0]["purpose"],
+                        "included": ai_log.lists_referee(project)} if row else None}
 
 
 @app.get("/ai-log/disclosure")
 def ai_disclosure(project: str, format: str = ""):
-    return ai_log.disclosure(project, referee_use(project), format or None)
+    return shown_disclosure(project, format or None)
 
 
 @app.post("/ai-log/disclosure")
@@ -1101,7 +1297,9 @@ def save_ai_disclosure(body: dict):
     project = body.get("project", "")
     ai_log.save_disclosure(project, body.get("text"), body.get("format"), body.get("given"), bool(body.get("redraft")),
                            body.get("unused"), body.get("opening"))
-    return ai_log.disclosure(project, referee_use(project))
+    if body.get("referee") is not None:
+        ai_log.list_referee(project, bool(body["referee"]))
+    return shown_disclosure(project)
 
 
 @app.get("/ai-log/export", response_class=PlainTextResponse)
@@ -1321,6 +1519,7 @@ def rename_project_route(req: RenameRequest):
     meetings.rename_project(req.old, new or None)
     notes.rename_project(req.old, new or None)
     ai_log.rename_project(req.old, new or None)
+    past_feedback.rename_project(req.old, new or None)
     return reading.rename(req.old, new)
 
 
@@ -1513,6 +1712,29 @@ def list_highlights(url: str = ""):
     return highlights.for_url(url) if url else highlights.notes
 
 
+def printed_page(url: str, page: Optional[int]) -> Optional[str]:
+    # The page number as printed, for a PDF on this Mac: its own page labels ("211" where the file's page
+    # is 227), or else a number standing alone at the top or bottom of the page. None when unsure, since
+    # the file's page count is often not the book's.
+    if not (page and url.startswith("file://") and url.lower().endswith(".pdf")):
+        return None
+    import urllib.parse
+    from pypdf import PdfReader
+    try:
+        reader = PdfReader(urllib.parse.unquote(url[len("file://"):]))
+        if "/PageLabels" in reader.trailer["/Root"]:
+            return reader.page_labels[page - 1]
+        lines = [l.strip() for l in (reader.pages[page - 1].extract_text() or "").splitlines() if l.strip()]
+    except Exception:
+        return None
+    for line in lines[:1] + lines[-1:]:
+        # "211", "211 CHAPTER 7", "7.2 Spectral theorem 211", or "3 of 18" in a journal's header.
+        found = re.fullmatch(r".*?\b(\d{1,4}) of \d{1,4}|(\d{1,4})|(\d{1,4})\s+\D.*|.*\D\s+(\d{1,4})", line)
+        if found:
+            return next(g for g in found.groups() if g)
+    return None
+
+
 def statement_for(url: str, quote: str, page: Optional[int] = None) -> Optional[str]:
     # "Definition 4.17" and the like: the last one before the quote. For a PDF on this Mac, from the page's
     # own text (with the page before it), which keeps the numbers that search passages often lose;
@@ -1571,6 +1793,7 @@ def clear_store():
 class AddPdfRequest(BaseModel):
     name: str
     data: str  # the PDF file, base64-encoded
+    project: str = ""   # as for CaptureUrlRequest
 
 
 # --- Adding sources by hand (the Mac app's Add Source): saved straight into the current
@@ -1595,7 +1818,7 @@ def add_url(req: CaptureUrlRequest):
         else:
             result = capture(CaptureRequest(url=url, html=response.text))
     if result.get("ok"):
-        keep(url, reading.project or None)
+        keep(url, req.project or reading.project or None)
     return result
 
 
@@ -1621,10 +1844,14 @@ def source_details(body: dict):
     # Citation details for sources that lack them (lecture notes, reports): title, authors
     # ("Surname, First; ..."), date (year or YYYY-MM-DD) and publisher or institution.
     url = body.get("url", "")
-    fields = {k: (body.get(k) or "").strip() or None for k in ("title", "author", "date", "site") if k in body}
+    # "doi" too, so a wrong one (an earlier version took a page's citation of a paper as its own) can be cleared.
+    fields = {k: (body.get(k) or "").strip() or None for k in ("title", "author", "date", "site", "doi") if k in body}
     if "title" in fields and not fields["title"]:
         return {"ok": False, "reason": "A title can't be empty."}
-    if not update_source(url, {**fixed_key(url), **fields}):
+    # "new_key": true lets its \cite key be made again from the corrected details, for a source not yet cited
+    # under its old one; otherwise the key stays, so citations already written still work.
+    keep = {"cite_key": None, "cite_key_fixed": False} if body.get("new_key") else fixed_key(url)
+    if not update_source(url, {**keep, **fields}):
         return {"ok": False, "reason": "That source isn't saved."}
     return {"ok": True}
 
@@ -1678,7 +1905,7 @@ def add_pdf(req: AddPdfRequest):
         return add_image(req.name, base64.b64decode(req.data))
     result = capture_pdf(CapturePdfRequest(url=url, title=Path(req.name).stem, data=req.data))
     if result.get("ok"):
-        keep(url, reading.project or None)
+        keep(url, req.project or reading.project or None)
     return result
 
 
@@ -1891,6 +2118,20 @@ def phone_switch(body: dict):
     return phone.status()
 
 
+def close(a: str, b: str, most: int) -> bool:
+    # Whether two words are at most `most` letters apart (added, removed or changed).
+    if abs(len(a) - len(b)) > most:
+        return False
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (x != y))
+        if min(row) > most:
+            return False
+    return row[-1] <= most
+
+
 @app.get("/find")
 def find(q: str, project: str = "", every: bool = Query(False, alias="all")):
     # The ⌘K box: notes, sources, meetings and AI use whose words match, and the passages in your
@@ -1913,41 +2154,110 @@ def find(q: str, project: str = "", every: bool = Query(False, alias="all")):
                              "url": s_["url"]} for s_ in saved],
                 "passages": [], "recent": True}
 
+    def hits(text: str) -> List[str]:
+        # What in the text each word matched: the word itself; the same letters without the
+        # punctuation ("model c" or "modelc" for model_c); or a word one letter off (two for long
+        # words), as a typo would be. Empty when any word isn't found.
+        text = (text or "").lower()
+        tokens = re.findall(r"[0-9a-z]+", text)
+        found = []
+        for w in words:
+            if w in text:
+                found.append(w)
+                continue
+            plain = re.sub(r"[^0-9a-z]+", "", w)
+            if len(plain) >= 3 and plain in re.sub(r"[^0-9a-z]+", "", text):
+                found.append("")    # found, though not as one stretch of the text to mark
+                continue
+            allowed = 0 if not loose else 2 if len(plain) >= 8 else 1 if len(plain) >= 4 else 0
+            near = next((t for t in tokens if allowed and (close(plain, t, allowed) or
+                                                           (len(t) > len(plain) and close(plain, t[:len(plain)], allowed)))), None)
+            if near is None:
+                return []
+            found.append(near)
+        return found
+
     def matches(*fields) -> bool:
-        text = " ".join(f or "" for f in fields).lower()
-        return all(w in text for w in words)
+        return bool(hits(" ".join(f or "" for f in fields)))
 
     def in_scope(item_project) -> bool:
         return scope is None or (item_project or "") == scope
 
-    items = []
-    for n in notes.all():
-        if in_scope(n.get("project")) and matches(n.get("title"), n.get("body"),
-                                                   source_title(n["url"]) if n.get("url") else ""):
-            items.append({"kind": "note", "id": n["id"], "title": n["text"],
-                          "detail": " · ".join(x for x in (source_title(n["url"]) if n.get("url") else "",
-                                                            f"p. {n['page']}" if n.get("page") else "") if x),
-                          "url": n.get("url"), "page": n.get("page")})
-    for s_ in sources():
-        if in_scope(s_.get("project")) and matches(s_.get("name"), s_.get("title"), s_.get("author"), s_.get("site")):
-            items.append({"kind": "source", "id": s_["url"], "title": s_.get("name") or s_.get("title") or s_["url"],
-                          "detail": " · ".join(x for x in (s_.get("site"), (s_.get("date") or "")[:4]) if x), "url": s_["url"]})
-    for m in meetings.all():
-        if in_scope(m.get("project")) and matches(m.get("title"), m.get("notes"), m.get("decisions"), m.get("attendees"),
-                                                   " ".join(a.get("text", "") for a in m.get("actions", []))):
-            items.append({"kind": "meeting", "id": m["id"], "title": m.get("title") or "Meeting", "detail": m.get("date")})
-    # Text highlighted while reading, by its words, opening its source.
-    for url, marked in highlights.notes.items():
-        saved = next((s_ for s_ in sources() if s_.get("url") == url), None)
-        if saved is None or not in_scope(saved.get("project")):
-            continue
-        for h in marked:
-            if matches(h.get("text")):
-                items.append({"kind": "highlight", "id": f"{url}#{h.get('text', '')[:40]}", "title": h["text"],
-                              "detail": "Highlight · " + source_title(url), "url": url})
-    for e in ai_log.all():
-        if in_scope(e.get("project")) and matches(e.get("tool"), e.get("purpose"), e.get("prompt"), e.get("checked")):
-            items.append({"kind": "ai-use", "id": e["id"], "title": e.get("tool") or "AI use", "detail": e.get("date")})
+    # Exactly what was typed first; only when nothing matches, words a letter or two off as well.
+    for loose in (False, True):
+        items = []
+        for n in notes.all():
+            if in_scope(n.get("project")) and matches(n.get("title"), n.get("body"),
+                                                       source_title(n["url"]) if n.get("url") else ""):
+                items.append({"kind": "note", "id": n["id"], "title": n["text"],
+                              "detail": " · ".join(x for x in (source_title(n["url"]) if n.get("url") else "",
+                                                                f"p. {n['page']}" if n.get("page") else "") if x),
+                              "url": n.get("url"), "page": n.get("page"), "project": n.get("project") or ""})
+        for s_ in sources():
+            if in_scope(s_.get("project")) and matches(s_.get("name"), s_.get("title"), s_.get("author"), s_.get("site")):
+                items.append({"kind": "source", "id": s_["url"], "title": s_.get("name") or s_.get("title") or s_["url"],
+                              "detail": " · ".join(x for x in (s_.get("site"), (s_.get("date") or "")[:4]) if x), "url": s_["url"],
+                              "project": s_.get("project") or ""})
+        for m in meetings.all():
+            if in_scope(m.get("project")) and matches(m.get("title"), m.get("notes"), m.get("decisions"), m.get("attendees"),
+                                                       " ".join(a.get("text", "") for a in m.get("actions", []))):
+                items.append({"kind": "meeting", "id": m["id"], "title": m.get("title") or "Meeting", "detail": m.get("date"),
+                              "project": m.get("project") or ""})
+        # Text highlighted while reading, by its words, opening its source.
+        for url, marked in highlights.notes.items():
+            saved = next((s_ for s_ in sources() if s_.get("url") == url), None)
+            if saved is None or not in_scope(saved.get("project")):
+                continue
+            for h in marked:
+                if matches(h.get("text")):
+                    items.append({"kind": "highlight", "id": f"{url}#{h.get('text', '')[:40]}", "title": h["text"],
+                                  "detail": "Highlight · " + source_title(url), "url": url,
+                                  "project": saved.get("project") or ""})
+        for e in ai_log.all():
+            if in_scope(e.get("project")) and matches(e.get("tool"), e.get("purpose"), e.get("prompt"), e.get("checked")):
+                # Named by what it was for (its purpose, or else the start of the prompt), with the tool beside it.
+                named = (e.get("purpose") or "").strip() or " ".join((e.get("prompt") or "").split())[:80] or "AI use"
+                items.append({"kind": "ai-use", "id": e["id"], "title": named, "project": e.get("project") or "",
+                              "detail": " · ".join(x for x in (e.get("tool"), e.get("date")) if x)})
+
+        # Meetings' tasks, by what they are and who has them.
+        for m in meetings.all():
+            if not in_scope(m.get("project")):
+                continue
+            for a in m.get("actions", []):
+                if matches(a.get("text"), a.get("who")):
+                    items.append({"kind": "task", "id": f"{m['id']}#{a.get('id', '')}", "meeting": m["id"], "title": a.get("text") or "Task",
+                                  "project": m.get("project") or "",
+                                  "detail": " · ".join(x for x in (a.get("who"), f"due {a['due']}" if a.get("due") else "",
+                                                                   "done" if a.get("done") else "") if x)})
+        # Due dates and deadlines, by name ("deadline" or "due" lists them all).
+        for due_project, due in project_dues().items():
+            if not due_project or due_project in set(reading.archived) or not in_scope(due_project):
+                continue
+            for name, entry in [("Due date", due)] + [(d.get("name") or "Deadline", d) for d in due.get("deadlines") or []]:
+                if entry.get("date") and matches(name, "deadline due"):
+                    items.append({"kind": "deadline", "id": f"{due_project}#{name}", "title": name, "project": due_project,
+                                  "detail": " ".join(x for x in ((entry.get("date") or "")[:10], entry.get("time"),
+                                                                 "(submitted)" if entry.get("submitted") else "") if x)})
+        # Feedback on past work, by its title, who gave it and its points.
+        for f in past_feedback.all():
+            if in_scope(f.get("project")) and matches(f.get("title"), f.get("source"),
+                                                       " ".join(f"{p.get('text', '')} {p.get('changed', '')}" for p in f.get("points", []))):
+                items.append({"kind": "feedback", "id": f["id"], "title": f.get("title") or "Feedback", "project": f.get("project") or "",
+                              "detail": " · ".join(x for x in (f.get("source"), f.get("date")) if x)})
+        # Answers to the reflection questions, by question or answer.
+        for reflect_project in ([scope] if scope else list(reading.projects)):
+            for i, question in enumerate(get_reflection(reflect_project)["questions"]):
+                answer = (question.get("answer") or "").strip()
+                if answer and matches(question.get("question"), answer):
+                    items.append({"kind": "reflection", "id": f"{reflect_project}#{i}", "title": question.get("question") or "Reflection",
+                                  "project": reflect_project, "detail": " ".join(answer.split())[:90]})
+        if items:
+            break
+    # What each result matched, to mark in it.
+    for item in items:
+        item["marks"] = sorted({h for h in hits(" ".join(str(item.get(k) or "") for k in ("title", "detail", "project"))) if h},
+                               key=len, reverse=True)
 
     passages = []
     if len(q.strip()) >= 3:
@@ -1972,7 +2282,7 @@ def find(q: str, project: str = "", every: bool = Query(False, alias="all")):
                              "project": r["source"].get("project") or "",
                              "image": page_crop.image(r["source"].get("url") or "", r.get("page"), r["text"]),
                              "title": source_title(r["source"].get("url"))})
-    return {"items": items[:12], "passages": passages if every else passages[:8]}
+    return {"items": items[:40], "passages": passages if every else passages[:8]}
 
 
 @app.post("/statements/preview")
@@ -2048,6 +2358,7 @@ recently_deleted = undo.Undo(paths.data("recently-deleted.json"), {
     "note": lambda item: notes.save(item),
     "meeting": lambda item: meetings.save(item),
     "ai-use": lambda item: ai_log.save(item),
+    "feedback": lambda item: past_feedback.save(item),
     "document": lambda item: (claim_log.entries.update(item["entries"]), claim_log.save()),
     "source": lambda item: restore_source(item),
 })
@@ -2146,6 +2457,7 @@ def capture_url(req: CaptureUrlRequest):
 
 # VAR: practice on the person's own write-up, and a mock viva (var.py).
 from var import Var
+import anthropic as anthropic_errors
 
 def var_reading(query: str, project: str) -> list:
     # The passages in a project's reading closest to a topic, for VAR to teach from and point to.
@@ -2241,13 +2553,47 @@ def github_list():
 
 @app.post("/github/repos")
 def github_choose(body: dict):
-    # {"repo", "side": "academic" | "professional" | null, "project"}: VAR may read it, or not.
+    # {"repo", "side": "academic" | "professional" | null, "project"}: linked to a project, or not. VAR only
+    # practises on it when chosen there (/var/github).
     return github_repos.choose(body.get("repo") or "", body.get("side"), body.get("project") or "")
+
+
+@app.get("/github/linked")
+def github_linked():
+    return github_repos.linked()
+
+
+@app.post("/var/github")
+def var_github(body: dict):
+    # {"repo", "purpose"}: practise on a linked repository in VAR.
+    return github_repos.practise(body.get("repo") or "", body.get("purpose"))
 
 
 @app.post("/github/sync")
 def github_sync():
     return github_repos.sync()
+
+
+@app.on_event("startup")
+def github_watch():
+    github_repos.watch()
+
+
+# A repository's README checked in Evidence, like a document written anywhere else.
+github_repos.check = lambda sentence, project, document: check(CheckRequest(sentence=sentence, project=project, document=document))
+github_repos.forget = lambda sentences: claim_log.forget_sentences(sentences)
+
+
+@app.post("/github/readme")
+def github_readme(body: dict):
+    # {"repo", "on"}
+    return github_repos.set_readme(body.get("repo") or "", bool(body.get("on")))
+
+
+@app.get("/github/contribution")
+def github_contribution(project: str):
+    # Your commits to the project's repositories, beside the reflection: [{"repo", "mine", "total", "first", "last", "places"}].
+    return github_repos.contributions(project)
 
 
 @app.post("/var/context")
@@ -2358,7 +2704,10 @@ def var_assess(body: dict):
 
 @app.post("/var/viva")
 def var_viva(body: dict):
-    return var.mock_viva(body.get("document", ""))
+    try:
+        return var.mock_viva(body.get("document", ""))
+    except anthropic_errors.AuthenticationError:
+        return {"ok": False, "reason": "bad_api_key"}
 
 
 @app.post("/var/viva/answer")
@@ -2369,65 +2718,205 @@ def var_viva_answer(body: dict):
 
 @app.post("/var/viva/finish")
 def var_viva_finish(body: dict):
-    return var.finish_viva(body.get("id", ""), body.get("answers") or [], int(body.get("seconds") or 0))
+    try:
+        return var.finish_viva(body.get("id", ""), body.get("answers") or [], int(body.get("seconds") or 0))
+    except anthropic_errors.AuthenticationError:
+        return {"ok": False, "reason": "bad_api_key"}
 
 
-# The reflection on your work, for the page with the declaration: two prompts, answered by the person.
+# The reflection on your work, for the page with the declaration: the project's own questions, answered by
+# the person. A project starts with two general ones; each brief's own questions replace them.
+REFLECTION_QUESTIONS = ["How did you structure your arguments?", "Where did you find the main difficulty?"]
+
 REFLECTION_FEEDBACK = (
-    "Someone has drafted a short reflection on their own written project, answering two prompts: how they "
-    "structured their arguments, and where they found the main difficulty. It goes with their work. Ask about anything missing or vague: a part of the work it "
-    "doesn't cover, a difficulty named without saying what made it hard, a claim about the process their AI "
-    "use record doesn't bear out. Ask questions only: never write sentences for them, suggest wording or "
-    "rewrite theirs. If it answers both prompts clearly, say so in one line. At most four short sentences, plain text."
+    "Someone has drafted a short reflection on their own project, answering the questions it was set. It goes "
+    "with their work. Ask about anything missing or vague: a question left unanswered or answered only in part, "
+    "a part of the work it doesn't cover, a difficulty named without saying what made it hard, a claim about "
+    "the process that their record (AI use, meetings, feedback received) doesn't bear out. Ask questions only: "
+    "never write sentences for them, suggest wording or rewrite theirs. If it answers every question clearly, "
+    "say so in one line. At most four short sentences, plain text."
 )
 
 
 @app.get("/ai-log/reflection")
 def get_reflection(project: str):
+    # {"questions": [{"question", "answer"}], "own": whether the project has its own questions}. Older saves
+    # kept two answers, "structure" and "difficulty", to the two general questions.
     saved = (ai_log.templates.get(project) or {}).get("reflection") or {}
-    return {"structure": saved.get("structure", ""), "difficulty": saved.get("difficulty", "")}
+    questions = saved.get("questions") or [{"question": q, "answer": saved.get(k, "")}
+                                           for q, k in zip(REFLECTION_QUESTIONS, ("structure", "difficulty"))]
+    own = [q["question"] for q in questions] != REFLECTION_QUESTIONS
+    return {"questions": questions, "own": own,
+            # The record beside the answers, counted.
+            "record": {"ai_use": len([e for e in ai_log.all(project) if (e.get("tool") or e.get("purpose") or "").strip()]),
+                       "meetings": len(meetings.all(project)) if project else 0,
+                       "feedback": len(past_feedback.all(project)) if project else 0}}
 
 
 @app.post("/ai-log/reflection")
 def save_reflection(body: dict):
+    # {"project", "questions": [{"question", "answer"}]}; or an answer by number, {"project", "index", "answer"}.
     project = body.get("project", "")
-    ai_log.templates.setdefault(project, {})["reflection"] = {
-        "structure": body.get("structure", ""), "difficulty": body.get("difficulty", "")}
+    questions = body.get("questions")
+    if questions is None:
+        questions = get_reflection(project)["questions"]
+        index = int(body.get("index") or 0)
+        if 0 <= index < len(questions):
+            questions[index]["answer"] = body.get("answer") or ""
+    questions = [{"question": (q.get("question") or "").strip(), "answer": q.get("answer") or ""}
+                 for q in questions if (q.get("question") or "").strip() or (q.get("answer") or "").strip()]
+    ai_log.templates.setdefault(project, {})["reflection"] = {"questions": questions}
     ai_log._save_templates()
     return {"ok": True}
 
 
 @app.post("/ai-log/reflection/check")
 def check_reflection(body: dict):
-    # Questions about the person's draft, against the two prompts and their own AI use record. Never a rewrite.
+    # Questions about the person's draft, against the project's questions and their own record. Never a rewrite.
     from verify import anthropic_client, MODEL
     project = body.get("project", "")
-    saved = get_reflection(project)
-    if not (saved["structure"].strip() or saved["difficulty"].strip()):
+    questions = get_reflection(project)["questions"]
+    if not any(q["answer"].strip() for q in questions):
         return {"feedback": "Write something first."}
     client = anthropic_client.get()
     if not client:
         return {"feedback": "Checking needs Claude: add your key in Settings → Integrations, and be online."}
     record = "\n".join(f"- {e['date']}: {e['purpose']} ({e['tool']})" for e in reversed(ai_log.all(project)))
+    met = "\n".join(f"- {m.get('date', '')}: {m.get('title') or 'Meeting'}" for m in meetings.all(project)) if project else ""
+    told = "\n".join(f"- {f['title']}: " + "; ".join(p["text"] for p in f["points"]) for f in past_feedback.all(project)) if project else ""
+    answers = "\n\n".join(f"{q['question']}\n{q['answer'].strip() or '(not answered)'}" for q in questions)
     reply = client.messages.create(model=MODEL, max_tokens=1000, system=REFLECTION_FEEDBACK, messages=[{"role": "user", "content":
-        f"How they structured their arguments:\n{saved['structure']}\n\nWhere they found the main difficulty:\n"
-        f"{saved['difficulty']}\n\nTheir AI use record:\n{record or '(none)'}"}])
+        f"{answers}\n\nTheir AI use record:\n{record or '(none)'}\n\nTheir meetings:\n{met or '(none)'}\n\n"
+        f"Feedback they received:\n{told or '(none)'}"}])
     return {"feedback": "".join(b.text for b in reply.content if b.type == "text").strip()}
 
 
 @app.get("/ai-log/reflection/export", response_class=PlainTextResponse)
 def export_reflection(project: str, page: bool = False, format: str = "latex"):
     # The declaration as currently shown, then the reflection: in LaTeX, to paste in or as a page of its
-    # own, or as plain text with Markdown headings, for Word or a Markdown file.
+    # own, or as plain text with Markdown headings, for Word or a Markdown file. A project's own questions
+    # are kept as headings, since a brief that sets them expects them; the two general ones aren't.
     from meetings import _tex
     declared = ai_log.disclosure(project, referee_use(project))["text"]
     saved = get_reflection(project)
+    answered = [q for q in saved["questions"] if q["answer"].strip()]
     if format == "text":
         parts = ["## Declaration of Authenticity and AI use", declared.strip(), "## Reflection on my work"]
-        parts += [t.strip() for t in (saved["structure"], saved["difficulty"]) if t.strip()]
+        for q in answered:
+            parts += ([f"### {q['question']}"] if saved["own"] else []) + [q["answer"].strip()]
         return "\n\n".join(parts) + "\n"
     block = lambda text: "\n\n".join(" \\\\\n".join(_tex(l) for l in part.split("\n")) for part in text.strip().split("\n\n"))
     out = ([r"\newpage"] if page else []) + [r"\section*{Declaration of Authenticity and AI use}", block(declared), "",
            r"\section*{Reflection on my work}"]
-    out += [block(t) + "\n" for t in (saved["structure"], saved["difficulty"]) if t.strip()]
+    for q in answered:
+        out += ([r"\subsection*{" + _tex(q["question"]) + "}"] if saved["own"] else []) + [block(q["answer"]) + "\n"]
     return "\n".join(out).rstrip() + "\n"
+
+
+# Scout: new papers for each project, from OpenAlex, arXiv and Semantic Scholar, daily (scout.py).
+from scout import Scout
+
+
+def scout_add(url: str, project: str, paper: Optional[dict] = None) -> dict:
+    result = add_url(CaptureUrlRequest(url=url))
+    if result.get("ok"):
+        keep(url, project or None)
+        if paper and paper.get("kind"):
+            update_source(url, {"kind": paper["kind"]})   # its section in the Library: code, dataset and so on
+    elif paper and url.startswith(("http://", "https://")):
+        # The site blocks programs (Wiley, Elsevier) but not a browser: the page is opened in the browser
+        # and the extension saves it there, as saving it by hand would.
+        query = urllib.parse.urlencode({"url": url, "project": project or "", "scout": paper.get("id") or ""})
+        result = {"ok": False, "open": f"http://localhost:8000/save?{query}", "reason": result.get("reason")}
+    return result
+
+
+@app.get("/save", response_class=HTMLResponse)
+def save_in_browser(url: str, project: str = "", scout: str = ""):
+    # A page for the browser extension to save (Scout's finds on sites that block programs). The extension
+    # sees this link first, opens the page and saves it to the project. Without the extension, this page
+    # opens it, to save by hand.
+    target = json.dumps(url)
+    return HTMLResponse(f"""<!doctype html><meta charset=utf-8><title>Saving in Referee</title>
+<body style="font:14px -apple-system,sans-serif;color:#888;background:#1c1c1e">Opening the page. Referee's browser extension saves it; without the extension, save it from the page.
+<script>setTimeout(() => location.replace({target}), 2500)</script>""")
+
+
+# AI apps (Claude, ChatGPT and Codex, Claude Code, LM Studio) connected to Referee's MCP server (ai_apps.py).
+import ai_apps
+
+
+@app.get("/ai-apps")
+def ai_apps_status():
+    return ai_apps.status()
+
+
+@app.post("/ai-apps/connect")
+def ai_apps_connect(body: dict):
+    # {"app": "claude" | "codex" | "claude-code" | "lmstudio", "on": true to connect, false to disconnect}
+    result = ai_apps.connect(body.get("app") or "", body.get("on", True) is not False)
+    return {**result, **ai_apps.status()}
+
+
+@app.get("/scout/dismissed")
+def scout_dismissed(project: str):
+    return scout.dismissed(project)
+
+
+@app.post("/scout/reason")
+def scout_reason(body: dict):
+    # {"id", "reason"}: a dismissed find's reason, given after the fact. Reasons steer later searches.
+    return scout.set_reason(body.get("id") or "", body.get("reason") or "")
+
+
+@app.post("/scout/saved")
+def scout_saved(body: dict):
+    # The extension saved a Scout find from the browser: it's added.
+    return scout.mark(body.get("id") or "", "saved")
+
+
+def scout_context(project: str) -> list:
+    # A project's own writing for Scout to search from: its notes.
+    body = "\n".join(f"{n.get('title') or ''}. {n.get('body') or ''}" for n in notes.all(project))
+    return [{"name": "your notes", "text": body}] if body.strip() else []
+
+
+scout = Scout(paths.data("scout.json"), sources, search, lambda: list(reading.projects), scout_add, scout_context)
+
+
+@app.on_event("startup")
+def scout_watch():
+    scout.watch()
+
+
+@app.get("/scout")
+def scout_papers(project: str = "all"):
+    return scout.papers(project)
+
+
+@app.post("/scout/check")
+def scout_check(body: dict):
+    project = body.get("project") or "all"
+    threading.Thread(target=(lambda: scout.check_all()) if project == "all" else (lambda: scout.check(project)), daemon=True).start()
+    return {"ok": True}
+
+
+@app.post("/scout/settings")
+def scout_settings(body: dict):
+    # {"project", "summary", "limit" (finds a week in each section, 1 to 3), "openalex", "arxiv", "s2", "web"}: any of them.
+    return scout.set_settings(body.get("project") or "", {k: v for k, v in body.items() if k != "project"})
+
+
+@app.post("/scout/paper")
+def scout_paper(body: dict):
+    # {"id", "state": "added" | "dismissed", "reason": why it was dismissed (optional)}: dismissals and their
+    # reasons steer later searches.
+    return scout.mark(body.get("id") or "", body.get("state") or "dismissed", body.get("reason") or "")
+
+
+@app.post("/scout/email")
+def scout_email(body: dict):
+    # {"project", "email" (optional), "on", "every" (days), "day" (0 = Monday), "time" ("HH:MM")}: a project's email.
+    return scout.set_email(body.get("project") or "", body.get("email"), body.get("on"), body.get("day"), body.get("time"),
+                           body.get("every"))
+

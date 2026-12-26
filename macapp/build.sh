@@ -77,7 +77,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>Referee</string>
   <key>CFBundleIconFile</key><string>Referee</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.1.1</string>
+  <key>CFBundleShortVersionString</key><string>1.2.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSMicrophoneUsageDescription</key><string>VAR listens to answers you give aloud, and transcribes them on this Mac.</string>
@@ -88,8 +88,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleURLName</key><string>com.reeceama.referee.link</string>
     <key>CFBundleURLSchemes</key><array><string>referee</string></array>
   </dict></array>
-  <key>NSAppleEventsUsageDescription</key><string>Referee checks and cites the document you're writing in Word, reads Apple Notes when you import them, and sends meeting action points to Things or Reminders if you choose.</string>
-  <key>NSCalendarsFullAccessUsageDescription</key><string>Referee lists your upcoming events, so a meeting's notes can start with its title, date and attendees.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Referee checks and cites the document you're writing in Word, reads the document you're writing in Pages to check it, reads Apple Notes when you import them, and sends meeting action points to Things or Reminders if you choose.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Referee lists your upcoming events, so a meeting's notes can start with its title, date and attendees, and keeps your projects' deadlines in a calendar of their own.</string>
   <key>RefereeRepository</key><string>$REPO</string>
 </dict>
 </plist>

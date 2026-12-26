@@ -1,7 +1,7 @@
 """Checks Referee's background parts work on this computer, without Word or an API key.
 
 Runs on a copy of the server folder, so it never touches real reading. GitHub runs it on
-Windows and macOS after every push (.github/workflows/test.yml); run it locally with
+macOS after every push (.github/workflows/test.yml); run it locally with
     python tests/smoke_test.py
 """
 

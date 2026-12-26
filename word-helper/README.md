@@ -8,13 +8,11 @@ Checks the document open in Word as you write, with no add-in and no panel. When
 
 Typing in Word also tells the server you're writing, so the browser extension captures what you read. Only one helper runs at a time, so nothing is cited twice.
 
-It works with Word for Mac (through AppleScript) and Word for Windows (through Word's COM automation). It only attaches to Word when Word is already open, and it only edits the document you're working in.
+It works with Word for Mac, through AppleScript. It only attaches to Word when Word is already open, and it only edits the document you're working in.
 
 ## Install
 
-**Mac.** Referee.app (`sh macapp/build.sh`) runs the helper while it is open; turn on "Open Referee at login" in its settings. The first time, macOS asks whether the helper may control Microsoft Word: allow it.
-
-**Windows.** Install the requirements plus `pywin32` into `.venv`, then run `scripts\install-windows.bat`. It starts the server and the helper now and whenever you log in.
+Referee.app (`sh macapp/build.sh`) runs the helper while it is open; turn on "Open Referee at login" in its settings. The first time, macOS asks whether the helper may control Microsoft Word: allow it.
 
 ## Settings
 

@@ -21,7 +21,9 @@ referee = MCPServer(
     instructions=(
         "Referee keeps the person's reading (sources, passages, highlights), notes, meetings and AI use log, "
         "per project. Search before answering questions about their reading, and quote what it returns "
-        "with source and page rather than paraphrasing from memory. Only add or change entries when asked."
+        "with source and page rather than paraphrasing from memory. Only add or change entries when asked. "
+        "Scout finds papers, articles, code, datasets and talks for a project; VAR practises a viva or "
+        "interview on their work: ask its questions as given and let them answer, rather than answering for them."
     ),
 )
 
@@ -362,8 +364,8 @@ def read_disclosure() -> str:
         parts.append(f"Wording given (with placeholders), when AI was used:\n{shown['given']}")
     if shown.get("unused"):
         parts.append(f"Wording given, when AI wasn't used:\n{shown['unused']}")
-    parts.append("Reflection, how they structured their arguments:\n" + (reflection.get("structure") or "(empty)"))
-    parts.append("Reflection, where they found the main difficulty:\n" + (reflection.get("difficulty") or "(empty)"))
+    for number, q in enumerate(reflection.get("questions") or [], 1):
+        parts.append(f"Reflection question {number}, {q['question']}\n" + (q.get("answer") or "(empty)"))
     return "\n\n".join(parts)
 
 
@@ -386,14 +388,14 @@ def edit_disclosure(text: Optional[str] = None, given_wording: Optional[str] = N
 
 
 @referee.tool()
-def edit_reflection(structure: Optional[str] = None, difficulty: Optional[str] = None) -> str:
-    """Set the current project's reflection on their work: how they structured their arguments, and where
-    they found the main difficulty. Only with the person's own words, when they ask: never write it for them."""
+def edit_reflection(question: int, answer: str) -> str:
+    """Set the answer to one of the current project's reflection questions, numbered from 1 as read_disclosure
+    lists them. Only with the person's own words, when they ask: never write it for them."""
     project = _project()
     saved = _call(f"ai-log/reflection?project={urllib.parse.quote(project)}") or {}
-    _call("ai-log/reflection", {"project": project,
-                                "structure": saved.get("structure", "") if structure is None else structure,
-                                "difficulty": saved.get("difficulty", "") if difficulty is None else difficulty})
+    if not 1 <= question <= len(saved.get("questions") or []):
+        return f"There's no question {question}: the reflection has {len(saved.get('questions') or [])}."
+    _call("ai-log/reflection", {"project": project, "index": question - 1, "answer": answer})
     return f"Reflection saved in {project or 'no project'}."
 
 
@@ -459,7 +461,7 @@ def evidence(document: str = "") -> str:
         items.sort(key=lambda c: (place.get(c["sentence"], len(place)), c.get("at") or 0))
         out.append(f"## {name}")
         for c in items:
-            result = labels.get(c.get("label"), c.get("label")) + (", too close to the source's wording" if c.get("too_close") else "")
+            result = labels.get(c.get("label"), c.get("label")) + (", too close to the source's wording" if c.get("too_close") else "") + (f", stated more strongly than the source ({c['overstated']})" if c.get("overstated") else "")
             where = ", ".join(v for v in (names.get((c.get("source") or {}).get("url")), c.get("statement"),
                                           f"p. {c['page']}" if c.get("page") else None) if v)
             out.append(f"- {c['sentence']}\n  {result}" + (f" ({where})" if where else ""))
@@ -491,6 +493,180 @@ def references(style: str = "ams", document: str = "") -> str:
     found = _call(query) or {}
     entries = found.get("entries") or []
     return (f"{found.get('heading', 'References')}\n" + "\n".join(entries)) if entries else "No cited sources yet."
+
+
+# Scout: what it has found for the current project.
+
+def _scout() -> list:
+    return (_call(f"scout?project={urllib.parse.quote(_project() or 'all')}") or {}).get("papers") or []
+
+
+def _find(title: str, state: Optional[str] = None) -> Optional[dict]:
+    found = [p for p in _scout() if title.lower() in (p.get("title") or "").lower()
+             and (state is None or (p.get("state") == "added") == (state == "added"))]
+    return found[0] if len(found) == 1 else None
+
+
+SCOUT_SECTIONS = {"paper": "Academic papers", "article": "Articles", "code": "Code", "dataset": "Datasets", "talk": "Talks and notes"}
+
+
+@referee.tool()
+def scout_finds(added: bool = False) -> str:
+    """What Scout has found for the current project, by section (academic papers, articles, code, datasets,
+    and talks and notes): each with where it's from, why it's relevant and its link. New finds, or with
+    added true, the ones already added to the Library."""
+    finds = [p for p in _scout() if (p.get("state") == "added") == added]
+    out = []
+    for kind, heading in SCOUT_SECTIONS.items():
+        mine = [p for p in finds if p.get("kind", "paper") == kind]
+        if mine:
+            out.append(f"## {heading}")
+            for p in mine:
+                where = " · ".join(x for x in (p.get("venue") or ("arXiv" if kind == "paper" else ""),
+                                              (date.fromtimestamp(p["published"]).isoformat() if p.get("published") else "")) if x)
+                why = p.get("why") or (f"Close to {p['near']}." if p.get("near") else "")
+                out.append(f"- {p['title']} ({where})\n  {why}\n  {p.get('url')}")
+    return "\n".join(out) or ("Nothing added from Scout yet." if added else "Scout has nothing new for this project.")
+
+
+@referee.tool()
+def scout_add(title: str) -> str:
+    """Add one of Scout's new finds to the Library, by its title (part of it is enough)."""
+    paper = _find(title, "new")
+    if not paper:
+        return "No single new find matches that title. Use scout_finds to see them."
+    result = _call("scout/paper", {"id": paper["id"], "state": "added"}, timeout=180) or {}
+    return f"Added {paper['title']} to the Library." if result.get("ok") else f"Couldn't add it: {result.get('reason') or 'unknown problem'}."
+
+
+@referee.tool()
+def scout_dismiss(title: str, reason: str = "") -> str:
+    """Dismiss one of Scout's new finds, by its title (part of it is enough): it isn't shown again. Give the reason
+    when there is one, in a short phrase ("about loops, not cluster counts"): Scout leaves out finds like it later."""
+    paper = _find(title, "new")
+    if not paper:
+        return "No single new find matches that title. Use scout_finds to see them."
+    _call("scout/paper", {"id": paper["id"], "state": "dismissed", "reason": reason})
+    return f"Dismissed {paper['title']}."
+
+
+@referee.tool()
+def scout_dismissed() -> str:
+    """The current project's dismissed finds, newest first, each with the reason given for dismissing it (or
+    none yet)."""
+    found = _call(f"scout/dismissed?project={urllib.parse.quote(_project())}") or []
+    return "\n".join(f"- {p['title']}: " + (p.get("reason") or "no reason given") for p in found[:60]) or "Nothing dismissed yet."
+
+
+@referee.tool()
+def scout_reason(title: str, reason: str) -> str:
+    """Give, change or (with an empty reason) clear the reason for a find already dismissed, by its title (part
+    of it is enough). Scout leaves out finds like it later."""
+    found = [p for p in (_call(f"scout/dismissed?project={urllib.parse.quote(_project())}") or [])
+             if title.lower() in (p.get("title") or "").lower()]
+    if len(found) != 1:
+        return "No single dismissed find matches that title. Use scout_dismissed to see them."
+    _call("scout/reason", {"id": found[0]["id"], "reason": reason})
+    return f"Saved the reason for {found[0]['title']}." if reason.strip() else f"Cleared the reason for {found[0]['title']}."
+
+
+@referee.tool()
+def scout_check() -> str:
+    """Start a Scout check for the current project now. Finds appear in a minute or two; the web is
+    searched at most once a week."""
+    _call("scout/check", {"project": _project() or "all"})
+    return "Scout is checking. Ask for scout_finds in a minute or two."
+
+
+@referee.tool()
+def scout_settings(summary: Optional[str] = None, per_week: Optional[int] = None, web: Optional[bool] = None,
+                   running: Optional[bool] = None) -> str:
+    """Scout's settings for the current project, changed when given: summary (what the project is about,
+    in the person's words, which Scout searches from), per_week (at most this many finds a week in each
+    section, 1 to 3), web (whether it searches the web weekly for articles, code, datasets and talks), and
+    running (false pauses Scout for the project: no searching and no emails, so no cost)."""
+    project = _project()
+    changes = {k: v for k, v in (("summary", summary), ("limit", per_week), ("web", web), ("on", running)) if v is not None}
+    if changes:
+        _call("scout/settings", {"project": project, **changes})
+    found = (_call(f"scout?project={urllib.parse.quote(project or 'all')}") or {}).get("settings") or {}
+    return (f"Scout for {project or 'no project'}: {'running' if found.get('on', True) else 'paused'}\nSummary: {found.get('summary') or '(none)'}\n"
+            f"At most {found.get('limit', 3)} a week in each section\nWeb search: {'on, weekly' if found.get('web') else 'off'}")
+
+
+# VAR: practising a viva or an interview on the person's own work, one question at a time.
+
+VAR_GRADES = ["Not yet", "Developing", "Secure", "Mastery"]
+
+
+def _var_set(name: str = "") -> Optional[str]:
+    sets = _call(f"var/documents?project={urllib.parse.quote(_project() or 'all')}") or []
+    if not name:
+        return sets[0]["name"] if sets else None
+    found = [d["name"] for d in sets if name.lower() in d["name"].lower()]
+    return found[0] if len(found) == 1 else None
+
+
+@referee.tool()
+def var_sets() -> str:
+    """The current project's VAR study sets (one per piece of work), newest first, with how many tasks are at Mastery."""
+    sets = _call(f"var/documents?project={urllib.parse.quote(_project() or 'all')}") or []
+    out = []
+    for d in sets:
+        items = _call(f"var/items?document={urllib.parse.quote(d['name'])}") or {}
+        out.append(f"- {d['name']} (for a {d.get('purpose') or 'viva'}): {items.get('strong', 0)} of {items.get('total', 0)} tasks at Mastery")
+    return "\n".join(out) or "No VAR study sets in this project yet. Make one in Referee's VAR."
+
+
+@referee.tool()
+def var_topics(set: str = "") -> str:
+    """A VAR study set's topics (the newest set if not named; part of its name is enough): each task's
+    latest grade (Not yet, Developing, Secure, Mastery, or not tried) and when the topic is next due."""
+    name = _var_set(set)
+    if not name:
+        return "No single VAR study set matches that. Use var_sets to see them."
+    items = _call(f"var/items?document={urllib.parse.quote(name)}") or {}
+    out = [f"{name}: {items.get('strong', 0)} of {items.get('total', 0)} tasks at Mastery"]
+    for t in items.get("topics", []):
+        grades = ", ".join(f"{k}: {VAR_GRADES[x['grade']] if x['grade'] is not None else 'not tried'}" for k, x in
+                           ((x["task"], x) for x in t["tasks"]))
+        out.append(f"- {t['title']} (topic {t['id']}, due {t.get('due')}): {grades}")
+    return "\n".join(out)
+
+
+@referee.tool()
+def var_question(topic: str = "", set: str = "") -> str:
+    """A VAR question to practise: on the topic given (its id or part of its title), or else the topic most
+    due. Returns the topic, the task and the question. Ask the person it as written and wait for their answer."""
+    name = _var_set(set)
+    if not name:
+        return "No single VAR study set matches that. Use var_sets to see them."
+    topics = (_call(f"var/items?document={urllib.parse.quote(name)}") or {}).get("topics", [])
+    chosen = [t for t in topics if topic and (topic == t["id"] or topic.lower() in t["title"].lower())] if topic else \
+        sorted(topics, key=lambda t: t.get("due") or "")[:1]
+    if len(chosen) != 1:
+        return "No single topic matches that. Use var_topics to see them."
+    asked = _call("var/question", {"document": name, "item": chosen[0]["id"], "task": ""}) or {}
+    if not asked.get("ok"):
+        return "Couldn't get a question for that topic."
+    return f"Set: {name}\nTopic: {chosen[0]['title']} (topic {chosen[0]['id']})\nTask: {asked['task']}\n\nQuestion: {asked['question']}"
+
+
+@referee.tool()
+def var_answer(answer: str, topic: str, task: str, set: str = "") -> str:
+    """Have VAR assess the person's answer to a question from var_question (pass its topic id and task):
+    its grade, what was right, what was missing, and a follow-up question. It's recorded in their VAR
+    progress, which schedules the task again. Pass their answer in their own words, unchanged."""
+    name = _var_set(set)
+    if not name:
+        return "No single VAR study set matches that. Use var_sets to see them."
+    result = _call("var/assess", {"document": name, "item": topic, "task": task, "answer": answer}, timeout=180) or {}
+    if not result.get("ok"):
+        return {"not_found": "That topic or task isn't in the set.", "no_api_key": "VAR needs a Claude API key, set in Referee."}.get(result.get("reason"), "Couldn't assess it.")
+    right = "\n".join(f"- {x}" for x in result.get("right") or []) or "- (nothing yet)"
+    missing = "\n".join(f"- {x}" for x in result.get("missing") or []) or "- (nothing)"
+    return (f"Grade: {VAR_GRADES[result['grade']]}\n\nRight:\n{right}\n\nMissing:\n{missing}"
+            + (f"\n\nFollow-up question: {result['follow_up']}" if result.get("follow_up") else ""))
 
 
 if __name__ == "__main__":

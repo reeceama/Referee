@@ -59,8 +59,10 @@ class AILog:
         person's default, else empty (to be filled in with their institution's wording).
         """
 
-        return (self.templates.get(project or "") or self.templates.get(DEFAULT)
-                or {"preset": "custom", "used": "", "unused": ""})
+        # A project's own settings may hold only its disclosure, with no wording of its own.
+        own = self.templates.get(project or "") or {}
+        chosen = own if "used" in own or "unused" in own else self.templates.get(DEFAULT) or {}
+        return {"preset": "custom", "used": "", "unused": "", **chosen}
 
     def set_template(self, project: Optional[str], preset: str, used: str = "", unused: str = "") -> Dict:
 
@@ -70,14 +72,30 @@ class AILog:
         """
 
         key = project or ""
+        removed = not self.lists_referee(key)
         if preset == "default" and key != DEFAULT:
             self.templates.pop(key, None)
         elif preset in PRESETS and not used and not unused:
             self.templates[key] = {"preset": preset, **PRESETS[preset]}
         else:
             self.templates[key] = {"preset": "custom", "used": used, "unused": unused}
+        if removed:
+            self.templates.setdefault(key, {})["referee_removed"] = True
         self._save_templates()
         return self.template(project)
+
+    def lists_referee(self, project: Optional[str]) -> bool:
+
+        # Whether Referee's own checks are listed in a project's disclosure automatically.
+        return not (self.templates.get(project) or {}).get("referee_removed")
+
+    def list_referee(self, project: str, on: bool) -> None:
+
+        if on:
+            (self.templates.get(project) or {}).pop("referee_removed", None)
+        else:
+            self.templates.setdefault(project, {})["referee_removed"] = True
+        self._save_templates()
 
     def _save_templates(self) -> None:
 
@@ -110,6 +128,10 @@ class AILog:
         }
         if entry.get("order") is not None:
             clean["order"] = entry["order"]
+        # The chat it was imported from, kept through edits that don't send it, so it isn't imported twice.
+        chat = entry.get("chat") or next((e.get("chat") for e in self.items if e["id"] == clean["id"]), None)
+        if chat:
+            clean["chat"] = chat
         self.items = [e for e in self.items if e["id"] != clean["id"]] + [clean]
         self._save()
         return clean
@@ -202,7 +224,6 @@ class AILog:
         if referee_claims:
             tools.append("Referee (a citation checker I developed, using Anthropic Claude)")
             purposes.append("checking that the sources I cite support the claims I make")
-            checks.append("reviewing every issue it flagged and correcting the text myself")
         if not tools:
             return None
         system = platform.mac_ver()[0]

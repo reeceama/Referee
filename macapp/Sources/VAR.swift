@@ -345,7 +345,28 @@ final class VARModel: ObservableObject {
     /// Documents Referee has read in Overleaf, Google Docs or Word, newest first.
     @Published var writing: [[String: Any]] = []
 
-    func loadWriting() async { writing = await API.getList("var/writing") }
+    /// Repositories linked in Settings → Writing → GitHub, which can be practised on here.
+    @Published var github: [[String: Any]] = []
+
+    func loadWriting() async {
+        writing = await API.getList("var/writing")
+        github = await API.getList("github/linked")
+    }
+
+    /// Practise on a linked GitHub repository: it becomes a study set of its own.
+    func fromGitHub(_ repo: String, purpose: String) {
+        notice = nil
+        Task {
+            let found = await API.post("var/github", ["repo": repo, "purpose": purpose], timeout: 300)
+            guard found?["ok"] as? Bool == true else {
+                notice = "Couldn't read that repository from GitHub. Check you're signed in to GitHub, then try again."
+                return
+            }
+            if purpose != "viva" && side != "professional" { side = "professional" }
+            document = repo.split(separator: "/").last.map(String.init) ?? repo
+            await reload()
+        }
+    }
 
     /// Practise on one of those documents, from its sentences as last read.
     func fromWriting(_ name: String, purpose: String) {
@@ -466,6 +487,8 @@ final class VARModel: ObservableObject {
             return await BriefReader.text(of: url)
         case "docx", "doc", "rtf", "odt":
             return (try? NSAttributedString(url: url, options: [:], documentAttributes: nil))?.string
+        case "pages":
+            return await PagesWatcher.text(of: url)
         case "zip":
             return Self.latex(inZip: url)
         default:
@@ -476,7 +499,7 @@ final class VARModel: ObservableObject {
     /// A project folder's files worth reading, the README first: code, notebooks and write-ups, not data
     /// or anything hidden or installed.
     static func projectFiles(in folder: URL) -> [URL] {
-        let wanted: Set<String> = ["md", "txt", "py", "ipynb", "r", "rmd", "qmd", "sql", "jl", "js", "ts", "swift", "java", "scala", "tex", "pdf"]
+        let wanted: Set<String> = ["pages", "md", "txt", "py", "ipynb", "r", "rmd", "qmd", "sql", "jl", "js", "ts", "swift", "java", "scala", "tex", "pdf"]
         let skipped: Set<String> = [".git", "node_modules", ".venv", "venv", "__pycache__", "build", "dist", ".ipynb_checkpoints"]
         guard let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey],
                                                         options: [.skipsHiddenFiles]) else { return [] }
@@ -661,6 +684,15 @@ struct VARView: View {
                     Button((doc["title"] as? String ?? "") + (editor.isEmpty ? "" : " · \(editor)")) {
                         model.fromWriting(doc["document"] as? String ?? "", purpose: purpose)
                     }
+                }
+            }
+            Divider()
+        }
+        if !model.github.isEmpty {
+            SwiftUI.Section("From GitHub") {
+                ForEach(Array(model.github.enumerated()), id: \.offset) { _, linked in
+                    let repo = linked["repo"] as? String ?? ""
+                    Button(repo.split(separator: "/").last.map(String.init) ?? repo) { model.fromGitHub(repo, purpose: purpose) }
                 }
             }
             Divider()
@@ -2108,14 +2140,29 @@ enum BriefReader {
 }
 
 
-/// The GitHub repositories VAR may read, each on a side (and, for Academic, under a Referee project).
+/// The GitHub repositories linked to Referee, each on a side (and, for Academic, under a Referee project). VAR
+/// practises on one only when it's added there.
 struct GitHubRepositories: View {
     @State private var status: [String: Any] = [:]
     @State private var repos: [[String: Any]] = []
     @State private var projects: [String] = []
     @State private var busy: String?
     @State private var problem: String?
-    @State private var showAll = false
+    @State private var adding = false
+    @State private var search = ""
+
+    /// Only the linked repositories are listed; the rest are a search away, so many repositories don't crowd the page.
+    private var chosen: [[String: Any]] { repos.filter { $0["chosen"] is [String: Any] } }
+    private var others: [[String: Any]] {
+        let rest = repos.filter { !($0["chosen"] is [String: Any]) }
+            .sorted { ($0["updatedAt"] as? String ?? "") > ($1["updatedAt"] as? String ?? "") }   // recently updated first
+        let words = search.lowercased().split(separator: " ").map(String.init)
+        guard !words.isEmpty else { return rest }
+        return rest.filter { repo in
+            let text = "\(repo["nameWithOwner"] as? String ?? "") \(repo["description"] as? String ?? "")".lowercased()
+            return words.allSatisfy(text.contains)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -2126,14 +2173,20 @@ struct GitHubRepositories: View {
                 HStack {
                     Text("Connected as \(login)").font(Scaled.style(12, .regular))
                     Spacer()
-                    Button("Update repositories") { Task { busy = "sync"; _ = await API.post("github/sync", [:], timeout: 300); busy = nil } }
+                    if busy == "sync" { ProgressView().controlSize(.mini) }
+                    Button("Update now") { Task { busy = "sync"; _ = await API.post("github/sync", [:], timeout: 300); busy = nil; await load() } }
                         .buttonStyle(.link).font(Scaled.style(11, .regular)).disabled(busy != nil)
+                        .help("Ticked repositories also update by themselves once a day")
                 }
-                ForEach(Array((showAll ? repos : Array(repos.prefix(8))).enumerated()), id: \.offset) { _, repo in row(repo) }
-                if repos.count > 8 {
-                    Button(showAll ? "Show fewer" : "Show all \(repos.count)") { showAll.toggle() }
-                        .buttonStyle(.link).font(Scaled.style(11, .regular))
+                ForEach(Array(chosen.enumerated()), id: \.offset) { _, repo in
+                    Hairline()
+                    row(repo)
                 }
+                Hairline()
+                Button { search = ""; adding = true } label: { Label("Add a repository", systemImage: "plus") }
+                    .buttonStyle(.borderless)
+                    .padding(.vertical, 4)
+                    .popover(isPresented: $adding, arrowEdge: .bottom) { addList }
                 if let problem { Text(problem).font(Scaled.style(11, .regular)).foregroundStyle(.secondary) }
             } else if status["installed"] as? Bool == true {
                 Text("Sign in with gh auth login in Terminal, then come back.").font(Scaled.style(12, .regular)).foregroundStyle(.secondary)
@@ -2142,6 +2195,50 @@ struct GitHubRepositories: View {
             }
         }
         .task { await load() }
+    }
+
+    /// Every other repository, recently updated first, with a search once there are more than a few.
+    private var addList: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField("Search", text: $search).textFieldStyle(.roundedBorder)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    let shown = search.isEmpty ? Array(others.prefix(8)) : others
+                    if shown.isEmpty {
+                        Text(search.isEmpty ? "Every repository is added." : "No repository matches.")
+                            .font(Scaled.style(11, .regular)).foregroundStyle(.secondary).padding(.vertical, 6)
+                    }
+                    ForEach(Array(shown.enumerated()), id: \.offset) { _, repo in
+                        let name = repo["nameWithOwner"] as? String ?? ""
+                        Button {
+                            adding = false
+                            choose(name, "professional", "")
+                        } label: {
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 6) {
+                                    Text(name.split(separator: "/").last.map(String.init) ?? name).lineLimit(1)
+                                    if repo["isPrivate"] as? Bool == true { Image(systemName: "lock").font(.system(size: 10)).foregroundStyle(.secondary) }
+                                }
+                                if let about = repo["description"] as? String, !about.isEmpty {
+                                    Text(about).font(Scaled.style(10, .regular)).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 5)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if search.isEmpty && others.count > 8 {
+                        Text("\(others.count - 8) more: type to search all")
+                            .font(Scaled.style(10, .regular)).foregroundStyle(.secondary).padding(.top, 4)
+                    }
+                }
+            }
+            .frame(maxHeight: 300)
+        }
+        .padding(12)
+        .frame(width: 320)
     }
 
     private func load() async {
@@ -2153,32 +2250,51 @@ struct GitHubRepositories: View {
 
     @ViewBuilder private func row(_ repo: [String: Any]) -> some View {
         let name = repo["nameWithOwner"] as? String ?? ""
-        let chosen = repo["chosen"] as? [String: Any]
+        let chosen = repo["chosen"] as? [String: Any] ?? [:]
+        // The name on one line, and under it the project it belongs to and when it was last updated,
+        // so the row stays two lines high however narrow Settings is.
         HStack(spacing: 8) {
-            Toggle(isOn: Binding(get: { chosen != nil }, set: { on in choose(name, on ? "professional" : nil, "") })) {
-                Text(name.split(separator: "/").last.map(String.init) ?? name).font(Scaled.style(12, .regular))
-            }
-            .toggleStyle(.checkbox)
-            if repo["isPrivate"] as? Bool == true { Image(systemName: "lock").font(.system(size: 10)).foregroundStyle(.secondary) }
-            Spacer()
-            if busy == name { ProgressView().controlSize(.mini) }
-            if let chosen {
-                Menu {
-                    Button("Professional") { choose(name, "professional", "") }
-                    SwiftUI.Section("Academic") {
-                        ForEach(projects, id: \.self) { project in Button(project) { choose(name, "academic", project) } }
-                        Button("No project") { choose(name, "academic", "") }
-                    }
-                } label: {
-                    Text(chosen["side"] as? String == "academic"
-                         ? "Academic" + ((chosen["project"] as? String).flatMap { $0.isEmpty ? nil : " · \($0)" } ?? "")
-                         : "Professional").font(Scaled.style(11, .regular))
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(name.split(separator: "/").last.map(String.init) ?? name)
+                        .lineLimit(1).truncationMode(.middle)
+                    if repo["isPrivate"] as? Bool == true { Image(systemName: "lock").font(.system(size: 10)).foregroundStyle(.secondary) }
                 }
-                .menuStyle(.button).buttonStyle(.plain).foregroundStyle(.secondary).fixedSize()
-                .menuOrder(.fixed)
+                HStack(spacing: 4) {
+                    Menu {
+                        Button("Professional") { choose(name, "professional", "") }
+                        SwiftUI.Section("Academic") {
+                            Button("No project") { choose(name, "academic", "") }
+                            ForEach(projects, id: \.self) { project in Button(project) { choose(name, "academic", project) } }
+                        }
+                Divider()
+                Toggle("Check README in Evidence", isOn: Binding(get: { chosen["readme"] as? Bool ?? false }, set: { on in
+                    Task { _ = await API.post("github/readme", ["repo": name, "on": on]); await load() }
+                }))
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text(chosen["side"] as? String == "academic"
+                                 ? "Academic" + ((chosen["project"] as? String).flatMap { $0.isEmpty ? nil : " · \($0)" } ?? "")
+                                 : "Professional").lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down").font(.system(size: 8))
+                        }
+                    }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
+                    .menuOrder(.fixed)
+                    .help("Which project it belongs to. To practise on it, add it in VAR.")
+                    if let synced = chosen["synced"] as? Double {
+                        Text("· Updated " + Date(timeIntervalSince1970: synced).formatted(.relative(presentation: .named))).lineLimit(1)
+                    }
+                }
+                .font(Scaled.style(11, .regular)).foregroundStyle(.secondary)
             }
+            Spacer(minLength: 8)
+            if busy == name { ProgressView().controlSize(.mini) }
+            Button { choose(name, nil, "") } label: { Image(systemName: "xmark") }
+                .buttonStyle(.borderless).foregroundStyle(.secondary)
+                .help("Unlink this repository. Nothing on GitHub changes.")
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 7)
     }
 
     private func choose(_ repo: String, _ side: String?, _ project: String) {

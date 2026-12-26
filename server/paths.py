@@ -1,6 +1,6 @@
 """Where Referee keeps its data: your reading, claims, projects, feedback and saved verdicts.
 
-~/Library/Application Support/Referee on macOS, %LOCALAPPDATA%/Referee on Windows,
+~/Library/Application Support/Referee on macOS,
 ~/.local/share/referee elsewhere, or the folder in REFEREE_DATA if set (the tests use that).
 Kept out of the code's folder, so the code can live inside an app.
 """
@@ -19,8 +19,6 @@ def data_folder() -> Path:
         folder = Path(os.environ["REFEREE_DATA"])
     elif sys.platform == "darwin":
         folder = Path.home() / "Library" / "Application Support" / "Referee"
-    elif sys.platform == "win32":
-        folder = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Referee"
     else:
         folder = Path.home() / ".local" / "share" / "referee"
     folder.mkdir(parents=True, exist_ok=True)

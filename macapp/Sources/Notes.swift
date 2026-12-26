@@ -207,6 +207,9 @@ final class NotesModel: ObservableObject {
             guard let target = items.first(where: { $0.name == "url" })?.value else { return }
             let page = items.first(where: { $0.name == "page" })?.value.flatMap(Int.init)
             openSource(target, page: page, pdf: target.lowercased().hasSuffix(".pdf") || target.hasPrefix("file://"))
+        case "open":
+            // A part of the main window, opened from elsewhere (Raycast): referee://open/var
+            Windows.open(id.isEmpty ? "library" : id)
         default:
             Windows.open("library")
         }
@@ -245,6 +248,8 @@ extension Notification.Name {
 struct NotesView: View {
 
     @StateObject private var model = NotesModel()
+    @StateObject private var feedback = PastFeedbackModel()
+    @AppStorage("notesShowing") private var showing = "notes"   // "notes" or "feedback"
     @State private var importingNotes = false
     @State private var choosingImport = false
     @State private var imported: String?
@@ -356,7 +361,9 @@ struct NotesView: View {
 
     var body: some View {
         Group {
-        if model.notes.isEmpty && model.loaded {
+        if showing == "feedback" {
+            PastFeedbackView(model: feedback)
+        } else if model.notes.isEmpty && model.loaded {
             EmptyPage(symbol: "doc.text", title: "No notes yet",
                       message: "Notes on what you've read, each linked to the page it's about. Import them from Apple Notes or a Markdown folder with the button at the top.",
                       action: ("New Note", { model.add() }))
@@ -392,17 +399,32 @@ struct NotesView: View {
         }
         }
         }
-        .onAppear { model.load() }
+        .onAppear { model.load(); feedback.load(filter: model.filter) }
         // The filters are remembered for each project, and come back when you return to Notes.
         .onChange(of: model.filter) { _, project in chosen = savedFilters(project); Task { await model.reload() } }
         .onChange(of: chosen) { _, now in saveFilters(now) }
         .onAppear { chosen = savedFilters(model.filter); if !ticked("topic").isEmpty { loadTopics() } }
         .onChange(of: model.notes.count) { _, _ in if !ticked("topic").isEmpty { loadTopics() } }
         .pageActions { HStack(spacing: 14) {
+            // Your reading notes, or the feedback you've had on your work.
+            Picker("Show", selection: $showing) {
+                Text("Notes").tag("notes")
+                Text("Feedback").tag("feedback")
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
             // As in every page: other actions, then the bin, then + at the end.
-            importMenu
-            RecentlyDeletedButton(kind: "note", project: model.filter, inHeader: true) { Task { await model.reload() } }
-            addButton
+            if showing == "feedback" {
+                RecentlyDeletedButton(kind: "feedback", project: feedback.filter, inHeader: true) { Task { await feedback.reload() } }
+                Button { feedback.add() } label: { HeaderIcon("plus") }
+                    .buttonStyle(.borderless)
+                    .help("Add feedback")
+            } else {
+                importMenu
+                RecentlyDeletedButton(kind: "note", project: model.filter, inHeader: true) { Task { await model.reload() } }
+                addButton
+            }
         } }
         .sheet(item: $model.summarising) { note in
             SummarySheet(note: note) { text in model.addSummary(text, to: note) }

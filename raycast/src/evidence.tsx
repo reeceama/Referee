@@ -4,7 +4,7 @@ import { sourceLink } from "./referee";
 
 // Evidence: each checked claim in the current project's writing, by document, with what backs it.
 
-type Claim = { sentence: string; label: string; document?: string; page?: number; confidence?: number; too_close?: boolean;
+type Claim = { sentence: string; label: string; document?: string; page?: number; confidence?: number; too_close?: boolean; overstated?: string;
                source?: { url?: string; title?: string } };
 
 const RESULTS: Record<string, [string, Color]> = {
@@ -20,7 +20,7 @@ export default function Command() {
       {documents.map((doc) => (
         <List.Section key={doc} title={doc}>
           {(items ?? []).filter((c) => (c.document || "Unnamed document") === doc).map((c, i) => {
-            const [text, colour] = c.too_close && c.label === "supports" ? ["Backed, too close", Color.Orange] : RESULTS[c.label] ?? RESULTS.needs_source;
+            const [text, colour] = (c.too_close || c.overstated) && c.label === "supports" ? [c.overstated ? "Backed, stated more strongly" : "Backed, too close", Color.Orange] : RESULTS[c.label] ?? RESULTS.needs_source;
             const source = c.source?.title || c.source?.url;
             return (
               <List.Item key={`${doc}-${i}`} icon={{ source: Icon.CircleFilled, tintColor: colour }} title={c.sentence}

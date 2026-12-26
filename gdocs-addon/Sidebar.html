@@ -82,7 +82,7 @@
   function kindOf(result) {
     if (!result.match) return result.needs_source ? 'warn' : null;
     if (result.label === 'contradicts') return 'contradicts';
-    if (result.misquote || result.too_close) return 'warn';
+    if (result.misquote || result.too_close || result.overstated) return 'warn';
     return result.label === 'supports' ? 'supports' : null;
   }
 

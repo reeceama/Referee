@@ -7,9 +7,8 @@ enum Section: String, CaseIterable, Identifiable {
     /// The sections listed together at the top of the sidebar; Settings sits at the bottom.
     static let main: [Section] = [.library, .evidence, .notes, .meetings, .calendar, .aiUse]
     // Built assistants, in their own group below the main sections.
-    static let assistants: [Section] = [.varTrainer]
+    static let assistants: [Section] = [.scout, .varTrainer]
     /// Tools on their way, in their own group below.
-    // Scout, Linesman and VAR aren't in this release; listed here again when one is built.
     static let soon: [Section] = []
 
     /// What a coming section will do, for its placeholder page.
@@ -75,8 +74,61 @@ struct MainWindow: View {
     @State private var dragging = false   // a section is being dragged from the sidebar
     /// Where you were before Settings, for its Done button.
     @AppStorage("beforeSettings") private var beforeSettings = Section.library.rawValue
+    /// Sections hidden per project, from a section's right-click menu: {"project": ["notes", …]} as JSON.
+    @AppStorage("hiddenSections") private var hiddenStore = ""
+
+    private var hiddenByProject: [String: [String]] {
+        (try? JSONDecoder().decode([String: [String]].self, from: Data(hiddenStore.utf8))) ?? [:]
+    }
+    /// The current project's hidden sections. Settings is never hidden.
+    private var hidden: Set<String> { Set(hiddenByProject[model.project] ?? []) }
+    private func canHide(_ item: Section) -> Bool { item != .settings && !model.project.isEmpty }
+    /// Where a hidden or unknown page goes instead: the first section still shown, or Settings.
+    private var fallback: Section {
+        (Section.main + Section.assistants).first { !hidden.contains($0.rawValue) } ?? .settings
+    }
+
+    private func setHidden(_ item: Section, _ hiding: Bool) {
+        var all = hiddenByProject
+        var mine = Set(all[model.project] ?? [])
+        if hiding { mine.insert(item.rawValue) } else { mine.remove(item.rawValue) }
+        all[model.project] = mine.isEmpty ? nil : mine.sorted()
+        hiddenStore = (try? String(data: JSONEncoder().encode(all), encoding: .utf8)) ?? ""
+        if hiding && beside == item.rawValue { beside = "" }
+        if hiding && section == item.rawValue { section = fallback.rawValue }
+    }
+
+    /// A renamed project keeps its hidden sections.
+    static func renameHidden(_ old: String, to new: String) {
+        let defaults = UserDefaults.standard
+        guard var all = try? JSONDecoder().decode([String: [String]].self, from: Data((defaults.string(forKey: "hiddenSections") ?? "").utf8)),
+              let mine = all.removeValue(forKey: old) else { return }
+        if !new.isEmpty { all[new] = mine }
+        defaults.set((try? String(data: JSONEncoder().encode(all), encoding: .utf8)) ?? "", forKey: "hiddenSections")
+    }
+
+    /// The hidden ones of a sidebar group, as a quiet "2 hidden" line whose menu shows each again.
+    @ViewBuilder private func hiddenLine(_ group: [Section]) -> some View {
+        let gone = group.filter { hidden.contains($0.rawValue) }
+        if !gone.isEmpty {
+            Menu {
+                ForEach(gone) { item in Button("Show \(item.title)") { setHidden(item, false) } }
+            } label: {
+                Text("\(gone.count) hidden").font(.system(size: Scaled.s(12))).foregroundStyle(.secondary)
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .padding(.leading, 36).padding(.vertical, 2)
+            .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+            .selectionDisabled()
+            .help("Sections hidden for this project")
+        }
+    }
     @State private var about = false
     @State private var choosingProject = false
+    /// Where the project popover opens: the list (a left click), or Rename or Also cite from (right-click menu).
+    @State private var projectStep = ProjectPopover.Step.list
+    @State private var deletingProject = false
+    @State private var projectOrder = "created"
     @State private var dues: [String: Date] = [:]
     private var dueDate: Date? { dues[model.project] }
     @State private var submitted: [String: Date] = [:]
@@ -147,14 +199,20 @@ struct MainWindow: View {
         .contextMenu {
             Button("Open") { section = item.rawValue }
             Button("Open Beside") { beside = item.rawValue }.disabled(item == current)
+            if canHide(item) {
+                Divider()
+                Button("Hide for This Project") { setHidden(item, true) }
+            }
         }
         .animation(.smooth(duration: 0.2), value: selected)
         .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
     }
 
-    // A section that isn't in this release (one remembered from a test build) opens the Library.
+    // A section that isn't in this release (one remembered from a test build), or one hidden for this project,
+    // opens the first section still shown.
     private var current: Section {
-        guard let found = Section(rawValue: section), ![.scout, .linesman].contains(found) || Section.soon.contains(found) else { return .library }
+        guard let found = Section(rawValue: section), found != .linesman || Section.soon.contains(found),
+              !hidden.contains(found.rawValue) else { return fallback }
         return found
     }
 
@@ -168,7 +226,8 @@ struct MainWindow: View {
     /// The page beside the current one, if any: not with Settings (it has the window to itself, and the
     /// pages come back after), and only while the window is wide enough for two.
     private func besidePage(width: CGFloat) -> Section? {
-        guard current != .settings, width >= 760, let other = Section(rawValue: beside), other != current else { return nil }
+        guard current != .settings, width >= 760, let other = Section(rawValue: beside), other != current,
+              !hidden.contains(other.rawValue) else { return nil }
         return other
     }
 
@@ -257,9 +316,35 @@ struct MainWindow: View {
         case .calendar: AgendaView()
         case .aiUse: AIUseView()
         case .varTrainer: VARView()
-        case .scout, .linesman:
-            EmptyPage(symbol: item.symbol, title: "\(item.title): coming soon", message: item.promise)
+        case .scout: ScoutView().id(model.project)
+        case .linesman: EmptyPage(symbol: item.symbol, title: "\(item.title): coming soon", message: item.promise)
         case .settings: SettingsView(model: model, embedded: true)
+        }
+    }
+
+    /// The project title's right-click menu: the current project's options, and how projects are sorted.
+    @ViewBuilder private var projectOptions: some View {
+        if !model.project.isEmpty {
+            Button("Due date") { settingDue = true }
+            if model.projects.count > 1 { Button("Also cite from") { projectStep = .citeFrom; choosingProject = true } }
+            Button("Rename") { projectStep = .rename; choosingProject = true }
+            Button("Archive project") {
+                let name = model.project
+                Task { _ = await API.post("projects/archive", ["project": name, "archived": true]); model.refresh(full: true) }
+            }
+            Button("Delete project", role: .destructive) { deletingProject = true }
+            Divider()
+        }
+        // How projects are listed in the switcher and in every other list of them.
+        Menu("Sort projects") {
+            ForEach([("name", "By name"), ("created", "By date created")], id: \.0) { order, label in
+                Button {
+                    projectOrder = order
+                    Task { _ = await API.post("settings", ["project_order": order]); model.refresh(full: true) }
+                } label: {
+                    if projectOrder == order { Label(label, systemImage: "checkmark") } else { Text(label) }
+                }
+            }
         }
     }
 
@@ -267,8 +352,8 @@ struct MainWindow: View {
     private var sidebarColumn: some View {
         // One sidebar list, so macOS draws it as glass: the project, the sections, then the documents.
         List {
-            // The project, as the sidebar's title (two lines at most); click it to switch.
-            Button { choosingProject = true } label: {
+            // The project, as the sidebar's title (two lines at most); click it to switch, right-click for its options.
+            Button { projectStep = .list; choosingProject = true } label: {
                 Text(model.project.isEmpty ? "No project" : model.project)
                     .font(Fonts.heading(20, .bold))
                     .lineLimit(2)
@@ -282,8 +367,19 @@ struct MainWindow: View {
             .popover(isPresented: $choosingProject, arrowEdge: .bottom) {
                 ProjectPopover(current: model.project, projects: model.projects,
                                choose: { model.setProject($0) }, close: { choosingProject = false; model.refresh(full: true) },
-                               setDue: { settingDue = true })
+                               setDue: { settingDue = true }, start: projectStep)
             }
+            .contextMenu { projectOptions }
+            .confirmationDialog("Delete “\(model.project)”?", isPresented: $deletingProject) {
+                Button("Delete", role: .destructive) {
+                    let name = model.project
+                    Task { _ = await API.post("projects/rename", ["old": name, "new": ""]); model.refresh(full: true) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Its sources stay, with no project.")
+            }
+            .task { projectOrder = (await API.get("settings"))?["project_order"] as? String ?? "created" }
             .help("Switch project")
                 .accessibilityLabel("Project: \(model.project.isEmpty ? "No project" : model.project). Switch project")
             .buttonStyle(.plain)
@@ -313,7 +409,7 @@ struct MainWindow: View {
                         line
                     }
                 }
-                    .padding(.horizontal, 8).padding(.top, 0).padding(.bottom, dueDate == nil && submitted[model.project] == nil ? 12 : 2)
+                    .padding(.horizontal, 8).padding(.top, 0).padding(.bottom, submitted[model.project] == nil ? 12 : 2)
                     .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
                     .selectionDisabled()
                     .help(nextTask.deadline == nil ? "The project's next deadline, from a task in Meetings" : "The project's next deadline. Click to mark it as submitted")
@@ -332,13 +428,12 @@ struct MainWindow: View {
                 .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
                 .selectionDisabled()
                 .help("Ticked off as submitted, so its due date no longer warns. Click to undo.")
-            } else if let dueDate {
-                // Words, not icons, tell the two apart: "Next: …" above, "Project due …" below.
-                Menu {
+            } else if nextTask == nil, let dueDate {
+                // Only once no earlier deadline is left: until then the sidebar shows just the next one.
+                                Menu {
                     Button("Mark as Submitted") { Task { await ProjectDue.submit(model.project, true) } }
                 } label: {
-                    Text(nextTask == nil ? ProjectDue.describe(dueDate)
-                                         : ProjectDue.describe(dueDate).replacingOccurrences(of: "Due ", with: "Project due "))
+                    Text(ProjectDue.describe(dueDate))
                         .font(.system(size: Scaled.s(12)))
                         .foregroundStyle(dueDate < Date() ? Color.red : Color.secondary)
                 }
@@ -348,9 +443,10 @@ struct MainWindow: View {
                 .selectionDisabled()
                 .help("Click to mark the project as submitted")
             }
-            ForEach(Section.main) { item in
+            ForEach(Section.main.filter { !hidden.contains($0.rawValue) }) { item in
                 row(item)
             }
+            hiddenLine(Section.main)
             if current == .evidence && !evidence.documents.isEmpty {
                 // Headed like the sidebar's other small headings, and in line with them.
                 Text("Documents")
@@ -376,7 +472,8 @@ struct MainWindow: View {
             Text("Assistants")
                 .font(.system(size: Scaled.s(11), weight: .medium)).foregroundStyle(.secondary)
                 .padding(.top, 14).padding(.leading, 8)
-            ForEach(Section.assistants) { item in row(item) }
+            ForEach(Section.assistants.filter { !hidden.contains($0.rawValue) }) { item in row(item) }
+            hiddenLine(Section.assistants)
             if !Section.soon.isEmpty {
                 Text("Assistants (coming soon)")
                     .font(.system(size: Scaled.s(11), weight: .medium)).foregroundStyle(.secondary)

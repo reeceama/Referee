@@ -39,10 +39,24 @@
     return "ok";
   }
 
+  // "\cite{key}" in the sentence becomes "\cite[Theorem 7.13]{key}": the first citation of the key from
+  // the line the sentence starts on that has nothing in its brackets.
+  function precise({ line, sentence, key, note }) {
+    const view = editor();
+    if (!view) return "no editor";
+    const doc = view.state.doc;
+    const start = doc.line(Math.min(Math.max(Number(line) || 1, 1), doc.lines)).from;
+    const text = doc.sliceString(start, Math.min(doc.length, start + sentence.length * 2 + 400));
+    const found = new RegExp(`(\\\\\\w*cite\\w*\\*?)(?:\\[\\s*\\])?(\\{\\s*${escape(key)}\\s*\\})`).exec(text);
+    if (!found) return "sentence not found";
+    view.dispatch({ changes: { from: start + found.index, to: start + found.index + found[0].length, insert: `${found[1]}[${note}]${found[2]}` } });
+    return "ok";
+  }
+
   window.addEventListener("message", (event) => {
     if (event.source !== window) return;
     if (event.data?.referee === "overleaf-insert") {
-      const outcome = insert(event.data);
+      const outcome = event.data.note ? precise(event.data) : insert(event.data);
       window.postMessage({ referee: "overleaf-inserted", id: event.data.id, outcome }, location.origin);
       return;
     }

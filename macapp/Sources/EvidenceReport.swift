@@ -11,6 +11,9 @@ struct Claim: Identifiable {
     let page: Int?
     let confidence: Double?
     let tooClose: Bool
+    /// How the sentence goes further than the source ("The source reports an association…"), with its wording.
+    var overstated: String? = nil
+    var quote = ""
     let document: String
     let at: Double
     var statement = ""            // what backs it in the source: "Definition 4.17"
@@ -51,6 +54,7 @@ final class EvidenceModel: ObservableObject {
                              sourceName: names[url] ?? (source["title"] as? String ?? ""),
                              page: c["page"] as? Int, confidence: c["confidence"] as? Double,
                              tooClose: c["too_close"] as? Bool ?? false,
+                             overstated: c["overstated"] as? String, quote: c["quote"] as? String ?? "",
                              document: c["document"] as? String ?? "Unnamed document", at: c["at"] as? Double ?? 0,
                              statement: c["statement"] as? String ?? "")
             }
@@ -86,7 +90,8 @@ final class EvidenceModel: ObservableObject {
                 last = Claim(id: last.id, sentence: parts.joined(separator: " "), label: label, sourceURL: last.sourceURL,
                              sourceName: last.sourceName, page: last.page,
                              confidence: [last.confidence, claim.confidence].compactMap { $0 }.min(),
-                             tooClose: last.tooClose || claim.tooClose, document: last.document, at: last.at,
+                             tooClose: last.tooClose || claim.tooClose, overstated: last.overstated ?? claim.overstated,
+                             quote: last.overstated != nil ? last.quote : claim.quote, document: last.document, at: last.at,
                              statement: last.statement, parts: parts)
                 merged[merged.count - 1] = last
             } else {
@@ -238,7 +243,7 @@ struct EvidenceReportView: View {
         let backed = claims.filter { $0.label == "supports" }.count
         let needing = claims.filter { $0.label == "needs_source" }.count
         let against = claims.filter { $0.label == "contradicts" }.count
-        let wording = claims.filter { $0.label == "misquote" || $0.tooClose }.count
+        let wording = claims.filter { $0.label == "misquote" || $0.tooClose || $0.overstated != nil }.count
         return HStack(spacing: 6) {
             chip("checkmark", "\(backed) of \(claims.count) \(claims.count == 1 ? "claim" : "claims") backed", .green)
             if needing > 0 { chip(nil, needing == 1 ? "1 needs a source" : "\(needing) need a source", .orange) }
@@ -303,6 +308,7 @@ struct EvidenceReportView: View {
             MarkdownView(text: claim.sentence.replacingOccurrences(of: #"^\s*\[[^\]]{1,8}\]\s*"#, with: "", options: .regularExpression))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
+            stronger(claim)
             HStack(spacing: 10) {
                 if let n = number(claim) {
                     Button { model.open(claim) } label: { Badge(number: n) }
@@ -351,9 +357,12 @@ struct EvidenceReportView: View {
     private func row(_ claim: Claim) -> some View {
         HStack(alignment: .top, spacing: 12) {
             // As written, with its maths typeset; a LaTeX list label at the start ("[(b)]") left out.
-            MarkdownView(text: claim.sentence.replacingOccurrences(of: #"^\s*\[[^\]]{1,8}\]\s*"#, with: "", options: .regularExpression))
-                .frame(minWidth: 150, maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                MarkdownView(text: claim.sentence.replacingOccurrences(of: #"^\s*\[[^\]]{1,8}\]\s*"#, with: "", options: .regularExpression))
+                    .fixedSize(horizontal: false, vertical: true)
+                stronger(claim)
+            }
+            .frame(minWidth: 150, maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: 4) {
                 if let n = number(claim) {
                     Button { model.open(claim) } label: { Badge(number: n) }
@@ -389,9 +398,26 @@ struct EvidenceReportView: View {
         }
     }
 
+    /// For a claim stated more strongly than its source: the source's own wording, and how they differ.
+    @ViewBuilder private func stronger(_ claim: Claim) -> some View {
+        if let note = claim.overstated {
+            VStack(alignment: .leading, spacing: 2) {
+                if !claim.quote.isEmpty {
+                    Text("Source\(claim.page.map { ", p. \($0)" } ?? ""): “\(claim.quote)”")
+                }
+                Text(note)
+            }
+            .font(Scaled.style(12, .regular))
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private func result(_ claim: Claim) -> some View {
         let (text, colour): (String, Color) = {
             switch claim.label {
+            case "supports" where claim.overstated != nil: return ("Backed, stated more strongly", .orange)
             case "supports": return (claim.tooClose ? "Backed, too close" : "Backed", claim.tooClose ? .orange : .green)
             case "contradicts": return ("Contradicted", .red)
             case "misquote": return ("Misquoted", .orange)

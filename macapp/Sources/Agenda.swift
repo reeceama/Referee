@@ -86,10 +86,32 @@ final class AgendaModel: ObservableObject {
             let todo = (await API.get("tasks"))?["app"] as? String == "todoist" ? await API.get("todoist/tasks") : nil
             todoistOn = todo?["ok"] as? Bool == true
             todoistProjects = todo?["projects"] as? [[String: Any]] ?? []
+            // Referee's action points, for what Todoist doesn't keep: a submission's time on its deadline.
+            let allMeetings = await API.getList("meetings?project=all").filter { inScope($0["project"] as? String) }
+            var submissions: [String: String?] = [:]   // Todoist task: its deadline time
+            for m in allMeetings {
+                for a in m["actions"] as? [[String: Any]] ?? [] {
+                    if let task = a["task_id"] as? String, let details = a["details"] as? [String: Any], details["submission"] as? Bool == true {
+                        submissions[task] = details["deadline_time"] as? String
+                    }
+                }
+            }
             for t in todo?["tasks"] as? [[String: Any]] ?? [] {
                 let project = t["project"] as? String ?? ""
+                let deadline = (t["deadline"] as? String).flatMap(day.date(from:))
                 guard everyProject ? refereeProjects.contains(project) : project == current,
-                      let id = t["id"] as? String, let date = (t["date"] as? String).flatMap(day.date(from:)) else { continue }
+                      let id = t["id"] as? String else { continue }
+                // Its deadline, as well as the day to do it on: on the deadline's day, like a project's.
+                if let deadline, deadline >= start, deadline < end, deadline != (t["date"] as? String).flatMap(day.date(from:)) {
+                    sentToTodoist.insert(id)
+                    let submission = submissions.keys.contains(id)
+                    let at = (submissions[id] ?? nil).flatMap { at in at.count == 5 ? calendar.date(bySettingHour: Int(at.prefix(2)) ?? 0, minute: Int(at.suffix(2)) ?? 0, second: 0, of: deadline) : nil }
+                    items.append((deadline, AgendaItem(id: "td-\(id)", kind: .task, title: t["content"] as? String ?? "", time: at,
+                                                       detail: (submission ? "Submission" : "Deadline") + " · Todoist", colour: .red,
+                                                       open: { [weak self] in self?.editing = self?.editing == "td-\(id)" ? nil : "td-\(id)" },
+                                                       menu: [("Mark as Done", { Task { await self.closeTask(id) } })], todoist: t)))
+                }
+                guard let date = (t["date"] as? String).flatMap(day.date(from:)) else { continue }
                 sentToTodoist.insert(id)
                 let shown = max(date, date < today ? today : date)   // overdue ones on today
                 var time: Date?
@@ -106,7 +128,6 @@ final class AgendaModel: ObservableObject {
             }
 
             // Referee's own meetings.
-            let allMeetings = await API.getList("meetings?project=all").filter { inScope($0["project"] as? String) }
             for m in allMeetings {
                 // Its action points with due dates, on the day they're due (overdue ones on today).
                 for a in m["actions"] as? [[String: Any]] ?? [] where a["done"] as? Bool != true
@@ -539,6 +560,8 @@ struct AddToDay: View {
     @State private var project = ""
     @State private var name = ""
     @State private var day = Date()
+    @State private var details = TaskDetails()
+    @State private var more = false
     @State private var timed = false
     @State private var time = Calendar.current.date(bySettingHour: 17, minute: 0, second: 0, of: Date()) ?? Date()
     @Environment(\.dismiss) private var dismiss
@@ -548,12 +571,16 @@ struct AddToDay: View {
             Text(deadline ? "New deadline" : "New task").font(Scaled.style(13, .semibold))
             TextField(deadline ? "Name" : "Task", text: $name).textFieldStyle(.roundedBorder)
             Picker("Project", selection: $project) { ForEach(projects, id: \.self) { Text($0).tag($0) } }
-            DatePicker(deadline ? "Due" : "By", selection: $day, displayedComponents: .date)
+            DatePicker("Deadline", selection: $day, displayedComponents: .date)
             if deadline {
                 HStack {
                     Toggle("Time", isOn: $timed)
                     if timed { DatePicker("", selection: $time, displayedComponents: .hourAndMinute).labelsHidden() }
                 }
+            }
+            if !deadline {
+                DisclosureGroup("More", isExpanded: $more) { TaskDetailsEditor(details: $details).padding(.top, 6) }
+                    .font(Scaled.style(12, .regular))
             }
             HStack {
                 Spacer()
@@ -563,7 +590,7 @@ struct AddToDay: View {
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || project.isEmpty)
             }
         }
-        .padding(18).frame(width: 340)
+        .padding(18).frame(width: more ? 460 : 340)
         .task {
             day = date
             let settings = await API.get("settings")
@@ -576,10 +603,10 @@ struct AddToDay: View {
         let format = DateFormatter()
         format.dateFormat = "yyyy-MM-dd"
         let text = name.trimmingCharacters(in: .whitespaces)
+        // A deadline is a task marked as a submission: in the calendar with the deadline alerts, and in the to-do app.
         if deadline {
-            await ProjectDue.deadline(["project": project, "name": text, "date": format.string(from: day),
-                                       "time": timed ? TodoistTaskEditor.clock.string(from: time) : NSNull()])
-            return
+            details.submission = true
+            if timed { details.deadline_time = TodoistTaskEditor.clock.string(from: time) }
         }
         // Added to the project's tasks without a meeting, made if it isn't there yet.
         let query = "meetings?project=\(project.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")"
@@ -591,6 +618,7 @@ struct AddToDay: View {
         }()
         var action = Meeting.Action()
         (action.text, action.due) = (text, format.string(from: day))
+        if !details.isEmpty { action.details = details }
         list.actions.append(action)
         if let body = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(list)) as? [String: Any] {
             _ = await API.post("meetings", body)
@@ -618,6 +646,8 @@ struct TodoistTaskEditor: View {
     @State private var timed = false
     @State private var time = Date()
     @State private var repeatEvery = "never"
+    @State private var deadline: Date?
+    @State private var duration = 0
     @State private var priority = 4
     @State private var projectID = ""
     @State private var labels = ""
@@ -640,6 +670,19 @@ struct TodoistTaskEditor: View {
                     DatePicker("", selection: $date, displayedComponents: .date).labelsHidden()
                     Toggle("Time", isOn: $timed)
                     if timed { DatePicker("", selection: $time, displayedComponents: .hourAndMinute).labelsHidden() }
+                }
+                Spacer()
+            }
+            HStack(spacing: 10) {
+                Toggle("Deadline", isOn: Binding(get: { deadline != nil }, set: { deadline = $0 ? (deadline ?? date) : nil }))
+                if let chosen = deadline {
+                    DatePicker("", selection: Binding(get: { chosen }, set: { deadline = $0 }), displayedComponents: .date).labelsHidden()
+                }
+                if dated {
+                    Picker("Duration", selection: $duration) {
+                        Text("None").tag(0)
+                        ForEach([15, 30, 45, 60, 90, 120, 180], id: \.self) { m in Text(m % 60 == 0 ? "\(m / 60) h" : "\(m) min").tag(m) }
+                    }.fixedSize()
                 }
                 Spacer()
             }
@@ -701,6 +744,8 @@ struct TodoistTaskEditor: View {
         if let at = task["time"] as? String, let t = Self.clock.date(from: at) { timed = true; time = t }
         repeatEvery = task["repeat"] as? String ?? "never"
         priority = task["priority"] as? Int ?? 4
+        deadline = (task["deadline"] as? String).flatMap(Self.day.date(from:))
+        duration = task["duration"] as? Int ?? 0
         labels = (task["labels"] as? [String] ?? []).joined(separator: ", ")
         projectID = task["project_id"] as? String
             ?? projects.first { $0["name"] as? String == project }?["id"] as? String
@@ -732,6 +777,8 @@ struct TodoistTaskEditor: View {
         if let id = task["id"] { body["id"] = id }
         if dated { body["date"] = Self.day.string(from: date) }
         if dated && timed { body["time"] = Self.clock.string(from: time) }
+        if let deadline { body["deadline"] = Self.day.string(from: deadline) }
+        if dated && duration > 0 { body["duration"] = duration }
         Task {
             let sent = await API.post("todoist/task", body, timeout: 30)
             busy = false

@@ -1,8 +1,7 @@
-"""Runs Referee's background parts on macOS or Windows: the server and the Word helper.
+"""Runs Referee's background parts: the server and the Word helper.
 
 Each part is restarted if it stops, and all of them stop when this does. Referee for Mac runs
-this; on Windows, scripts/install-windows.bat starts it at login. Logs go to
-~/Library/Logs/Referee (macOS) or %LOCALAPPDATA%/Referee/logs (Windows).
+this. Logs go to ~/Library/Logs/Referee.
 
 Run: python referee.py
 """
@@ -20,8 +19,6 @@ RESTART_AFTER = 5  # seconds before restarting a part that stopped, so a crash c
 
 def log_folder() -> Path:
 
-    if sys.platform == "win32":
-        return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Referee" / "logs"
     return Path.home() / "Library" / "Logs" / "Referee"
 
 
@@ -33,27 +30,9 @@ def parts():
 
     found = [("server", "server", ["-m", "uvicorn", "main:app", "--port", "8000"])]
     # The Word helper, unless Referee for Mac says this person doesn't write in Word.
-    if sys.platform in ("darwin", "win32") and os.environ.get("REFEREE_WORD", "1") != "0":
+    if sys.platform == "darwin" and os.environ.get("REFEREE_WORD", "1") != "0":
         found.append(("helper", "word-helper", ["helper.py"]))
     return found
-
-
-def windows_job():
-
-    """
-    On Windows, a job object that ends every part when this launcher ends, however it ends:
-    Windows stops programs without warning, so the launcher can't always stop them itself.
-    """
-
-    import win32api
-    import win32job
-
-    job = win32job.CreateJobObject(None, "")
-    limits = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
-    limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, limits)
-    win32job.AssignProcessToJobObject(job, win32api.GetCurrentProcess())  # parts inherit it
-    return job
 
 
 class Launcher:
@@ -64,15 +43,12 @@ class Launcher:
         self.logs.mkdir(parents=True, exist_ok=True)
         self.running = {}   # name -> Popen
         self.stopping = False
-        self.job = windows_job() if sys.platform == "win32" else None
 
     def start(self, name, folder, arguments):
 
         log = open(self.logs / f"{name}.log", "a", buffering=1, encoding="utf-8")
-        # No console windows on Windows; the parts run quietly in the background.
-        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         self.running[name] = subprocess.Popen([sys.executable, *arguments], cwd=REPO / folder,
-                                              stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
+                                              stdout=log, stderr=subprocess.STDOUT)
 
     def stop(self, *_):
 

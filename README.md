@@ -19,7 +19,6 @@
   <a href="https://github.com/reeceama/Referee/releases/latest"><img alt="Newest release" src="https://img.shields.io/github/v/release/reeceama/Referee?label=newest&color=2f6fd6"></a>
   <img alt="macOS 14 or later" src="https://img.shields.io/badge/macOS-14%20or%20later-4a4f57">
   <img alt="Apple silicon" src="https://img.shields.io/badge/Apple%20silicon-M1%20or%20later-4a4f57">
-  <img alt="Windows: run from the code" src="https://img.shields.io/badge/Windows-from%20the%20code-4a4f57">
 </p>
 
 <p align="center"><img src="assets/hero.png" alt="Referee's Library and Evidence report, with example data: a draft's claims each marked backed, contradicted or needing a source, beside the reading they were checked against" width="100%"></p>
@@ -43,7 +42,7 @@ The first version was built in one day for the Invisible AI hackathon on 10 Octo
    - **A model on your Mac (free), on Macs with 32 GB of memory or more:** install [Ollama](https://ollama.com) and a model of your choice to suit your Mac, at least as capable as Qwen 3 14B (`ollama pull qwen3:14b`). Nothing leaves your Mac. With Claude or ChatGPT chosen, Referee also uses it when you're offline.
 4. Add the sources you'll cite with **Add Source…** in the menu bar, or install the browser extension from Settings to collect what you read automatically. The extension works in Chromium browsers (Chrome, Brave, Edge and Arc) and also adds Referee's panel to Overleaf. Referee works with Safari too, with fewer features: Safari can't run the extension, so there's no capture while reading (add sources by hand), no highlights and no Overleaf panel, and pages behind a university login can't be fetched. For the best experience, use a Chromium browser.
 
-Referee checks your writing as you type in Word or Overleaf, and updates itself when a new release comes out. There's no Windows app yet; Windows users can run it from the code (see [Running it](#6-running-it)).
+Referee checks your writing as you type in Word or Overleaf, and updates itself when a new release comes out. Referee is for Mac.
 
 See the [changelog](CHANGELOG.md) for what's new in each release.
 
@@ -85,7 +84,7 @@ Banking, payment, login and account pages, email, social media, search results a
 
 Referee also warns when a figure in the sentence isn't in the source, shows exactly which words of a misquote differ, note when another source you read points the other way, when a claim only holds by combining two sources, and when a supporting source is more than ten years old. The library summarises how many claims your reading backs.
 
-In Word, the background Word helper (macOS and Windows) checks as you type with no add-in or panel: supported claims are marked, warnings become comments (and are listed in the library), and each supported sentence gets a comment suggesting its citation. Type it in and Referee adds the source to a reference list it keeps at the end; or switch on **Add citations automatically** in Settings to have citations typed in for you. Sentences are marked with coloured underlines (green supported, amber check the wording, red contradicted), or highlights, or nothing, as chosen in settings; **Remove Marks** in Settings clears Referee's marks, leaving your own. The library, a window in Referee for Mac (and a page in the extension), lists everything you've read, manages projects, and gives the reference list for what you've cited in APA 7, Harvard, MLA 9, Chicago, IEEE, AMS or Vancouver, with page numbers for PDFs and timestamps for videos. It imports and exports BibTeX and RIS files, for Zotero, Mendeley, EndNote or LaTeX: imported entries are fetched by their link, DOI or arXiv ID and read, so Referee can check against them. The **Research trail** opens from it: a day-by-day timeline of what you read, saved, highlighted and claimed, with each claim and the source that backs it. Claims that need a source come with the closest reading you have and a Google Scholar search for their key terms: places to look, never text to use.
+In Word, the background Word helper checks as you type with no add-in or panel: supported claims are marked, warnings become comments (and are listed in the library), and each supported sentence gets a comment suggesting its citation. Type it in and Referee adds the source to a reference list it keeps at the end; or switch on **Add citations automatically** in Settings to have citations typed in for you. Sentences are marked with coloured underlines (green supported, amber check the wording, red contradicted), or highlights, or nothing, as chosen in settings; **Remove Marks** in Settings clears Referee's marks, leaving your own. The library, a window in Referee for Mac (and a page in the extension), lists everything you've read, manages projects, and gives the reference list for what you've cited in APA 7, Harvard, MLA 9, Chicago, IEEE, AMS or Vancouver, with page numbers for PDFs and timestamps for videos. It imports and exports BibTeX and RIS files, for Zotero, Mendeley, EndNote or LaTeX: imported entries are fetched by their link, DOI or arXiv ID and read, so Referee can check against them. The **Research trail** opens from it: a day-by-day timeline of what you read, saved, highlighted and claimed, with each claim and the source that backs it. Claims that need a source come with the closest reading you have and a Google Scholar search for their key terms: places to look, never text to use.
 
 If a sentence makes no claim and nothing you read relates to it, Referee stays silent rather than guessing.
 
@@ -172,6 +171,16 @@ SciFact is not committed to this repository. The evaluation script expects it in
 
 The `raycast` folder is a Raycast extension: Search Referee and Quick Capture (opening Referee's own windows), Check Selected Text, New Note, Save Link, Log AI Use, Switch Project, and Library, Evidence, Notes, Meetings and AI Use to browse each section, talking to Referee on your Mac (which must be open). To add it to your Raycast: `cd raycast && npm install && npm run dev` (Node.js 20 or later).
 
+### AI apps
+
+Referee includes an MCP server (`server/referee_mcp.py`), so a chat in an AI app can search your reading and notes, check a claim, log AI use, and use Scout, VAR and Linesman, for the project selected in Referee. Connect an app in Settings → Integrations → AI apps:
+
+- **Claude** (the Mac app), **ChatGPT and Codex** (the ChatGPT Mac app and Codex, not ChatGPT on the web) and **LM Studio** (local models): Connect adds Referee to that app's own MCP settings and keeps everything else there, with a copy of the file as it was beside it. Restart the app afterwards.
+- **Claude Code**: Connect runs `claude mcp add` for you; without Claude Code installed, copy the command to run later.
+- **Other apps that use MCP servers** (Cursor, VS Code): Copy setup, and paste it into that app's MCP settings.
+
+The server runs on your Mac and talks only to Referee, so nothing goes online, and Referee needs to be open.
+
 ## 4. Validation
 
 Every figure in this section is reproduced by `eval_scifact.py` and `eval_wording.py` in `server/`.
@@ -231,8 +240,8 @@ Ignoring stock phrasing widened the margin more than five times. The chosen sett
 ## 5. Repository layout
 
 ```
-├── referee.py                  starts and watches the background parts (macOS and Windows)
-├── tests/smoke_test.py         checks the background parts work, run by GitHub on Windows and macOS
+├── referee.py                  starts and watches the background parts
+├── tests/smoke_test.py         checks the background parts work, run by GitHub on macOS
 ├── server/                     backend, runs locally
 │   ├── main.py                 API routes
 │   ├── paths.py                where your data is kept (Application Support, or %LOCALAPPDATA%)
@@ -306,12 +315,11 @@ Ignoring stock phrasing widened the margin more than five times. The chosen sett
 │   ├── build.sh                builds it from this folder into /Applications
 │   ├── package.sh              builds the downloadable app, with its own Python
 │   └── make_icon.py            draws the app and extension icons
-├── word-helper/                background Word helper (AppleScript on macOS, COM on Windows)
+├── word-helper/                background Word helper (AppleScript)
 ├── gdocs-addon/                the Google Docs add-on (Apps Script)
 ├── raycast/                    the Raycast extension
-├── scripts/install-windows.bat starts Referee at login on Windows
 ├── assets/                     README icon and link preview image
-├── .github/workflows/test.yml  runs the tests on Windows and macOS after every push
+├── .github/workflows/test.yml  runs the tests on macOS after every push
 │
 ├── README.md
 ├── CHANGELOG.md                what changed in each release
@@ -324,7 +332,7 @@ Ignoring stock phrasing widened the margin more than five times. The chosen sett
 
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+source .venv/bin/activate
 pip install -r server/requirements.txt
 ```
 
@@ -359,7 +367,7 @@ python eval_scifact.py analyse
 python eval_wording.py
 ```
 
-On a Mac, `sh macapp/build.sh` builds **Referee.app** from this folder and installs it in `/Applications`; `sh macapp/package.sh v1.0.1` builds the downloadable version instead, named for its release tag, with its own Python, code and libraries inside, as `macapp/dist.noindex/Referee-mac.zip` and its checksum (Apple silicon); publish both as a GitHub release of the same name, and downloaded copies update themselves. The app has one main window with a sidebar (Library, Evidence, Notes, Meetings, Calendar and AI Use, the current project and its due date) and Settings, and a menu bar icon (a whistle: outlined when idle, filled while capturing) with research mode, the current project, Add Source and search. It runs the server and, if you write in Word, the Word helper while it's open. On Windows, `scripts\install-windows.bat` starts the server and Word helper at login. `tests/smoke_test.py` checks the background parts work, without Word or an API key; GitHub runs it on Windows and macOS after every push. See `word-helper/README.md`.
+On a Mac, `sh macapp/build.sh` builds **Referee.app** from this folder and installs it in `/Applications`; `sh macapp/package.sh v1.0.1` builds the downloadable version instead, named for its release tag, with its own Python, code and libraries inside, as `macapp/dist.noindex/Referee-mac.zip` and its checksum (Apple silicon); publish both as a GitHub release of the same name, and downloaded copies update themselves. The app has one main window with a sidebar (Library, Evidence, Notes, Meetings, Calendar and AI Use, the current project and its due date) and Settings, and a menu bar icon (a whistle: outlined when idle, filled while capturing) with research mode, the current project, Add Source and search. It runs the server and, if you write in Word, the Word helper while it's open. `tests/smoke_test.py` checks the background parts work, without Word or an API key; GitHub runs it on macOS after every push. See `word-helper/README.md`.
 
 To switch research mode on with a macOS Focus, create two automations in the Shortcuts app: when the Focus turns on, run the shell script `curl -s -X POST localhost:8000/focus -H 'Content-Type: application/json' -d '{"on":true}'`, and when it turns off, the same with `false`.
 

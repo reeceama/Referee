@@ -136,7 +136,8 @@ const Latex = (() => {
     t = t.replace(/\\item\b|\\(?:begin|end)\{[^}]*\}(?:\[[^\]]*\])?/g, "\n\n");
     t = t.replace(/\\(?:label|bibliography|bibliographystyle|usepackage|input|include)\{[^}]*\}/g, " ");
     t = t.replace(/\\(?:eq)?ref\{[^}]*\}/g, "(1)");
-    t = t.replace(CITE, (_, keys) => `\u0001${keys}\u0002`);                     // marked, read per sentence
+    // Marked, read per sentence; \u0003 marks a citation with nothing in its brackets (no theorem or page).
+    t = t.replace(CITE, (m, keys) => `\u0001${/\[[^\]\s][^\]]*\]\s*\{[^}]*\}$/.test(m) ? "" : "\u0003"}${keys}\u0002`);
     for (let i = 0; i < 3; i++) t = t.replace(/\\(?:emph|textbf|textit|texttt|underline|text|mbox)\{([^{}]*)\}/g, "$1");
     return t.replace(/~/g, " ").replace(/``|''/g, "\"").replace(/\\\\|\\(?:noindent|maketitle|newpage|clearpage|medskip|bigskip|smallskip)\b/g, " ");
   }
@@ -148,9 +149,11 @@ const Latex = (() => {
         .replace(/\u0001[^\u0002]*\u0002/g, (m) => m.replace(/\./g, "․"));
       for (const match of masked.match(SENTENCE) || []) {
         const raw = match.replace(/․/g, ".");
-        const keys = [...raw.matchAll(/\u0001([^\u0002]*)\u0002/g)].flatMap((m) => m[1].split(",").map((k) => k.trim())).filter(Boolean);
+        const cited = [...raw.matchAll(/\u0001(\u0003?)([^\u0002]*)\u0002/g)].map((m) => [m[1], m[2].split(",").map((k) => k.trim()).filter(Boolean)]);
+        const keys = cited.flatMap(([, k]) => k);
+        const bare = cited.filter(([mark, k]) => mark && k.length === 1).flatMap(([, k]) => k);   // cited alone, with no theorem or page
         const sentence = raw.replace(/\s*\u0001[^\u0002]*\u0002/g, "").replace(/\s+([.,;:])/g, "$1").trim();
-        if (sentence.split(/\s+/).length >= MIN_WORDS) found.push({ sentence, keys });
+        if (sentence.split(/\s+/).length >= MIN_WORDS) found.push({ sentence, keys, bare });
       }
     }
     return found;

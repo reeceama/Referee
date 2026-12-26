@@ -174,6 +174,8 @@ def notes_for(result: Dict, sentence: str = "") -> List[str]:
         notes.append(f"Your source says otherwise: \"{result.get('quote')}\" ({citations.clean_title(source)})")
     if result.get("misquote"):
         notes.append(f"This quotation doesn't match the source exactly. The source says: \"{result.get('quote')}\"")
+    if result.get("overstated"):
+        notes.append(f"Stated more strongly than the source. {result['overstated']} The source says: \"{result.get('quote')}\"")
     if result.get("too_close"):
         notes.append("Very close to the source's wording. Consider quoting it or rephrasing.")
     for change in (result.get("changes") or [])[:3]:
@@ -331,7 +333,7 @@ class Helper:
             if not result.get("match"):
                 continue
             label = result["label"]
-            warn = label == "misquote" or (label == "supports" and (result.get("misquote") or result.get("too_close")))
+            warn = label == "misquote" or (label == "supports" and (result.get("misquote") or result.get("too_close") or result.get("overstated")))
             kind = "warn" if warn else label if label in ("supports", "contradicts") else "warn"
             if settings["marks"] == "underline":
                 self.word.underline(start, end, kind)
@@ -445,10 +447,7 @@ def driver():
     if sys.platform == "darwin":
         from mac import MacWord
         return MacWord()
-    if sys.platform == "win32":
-        from windows import WindowsWord
-        return WindowsWord()
-    raise SystemExit("The Word helper runs on macOS and Windows.")
+    raise SystemExit("The Word helper runs on macOS.")
 
 
 LOCK_PORT = 8766  # only one helper may edit Word at a time: two at once can hang Word
@@ -462,8 +461,6 @@ def single_instance():
     """
 
     lock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    if sys.platform == "win32":
-        lock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
     try:
         lock.bind(("127.0.0.1", LOCK_PORT))
     except OSError:

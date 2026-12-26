@@ -180,6 +180,8 @@ def presubmission(sources: List[Dict], claims: List[Dict], project: Optional[str
                 fixes.append(("warn", "Quotation doesn't match the source", sentence + (f"<br><span class='muted'>{changed}</span>" if changed else "")))
             for figure in c.get("wrong_numbers") or []:
                 fixes.append(("warn", "Check a figure", f"{sentence}<br><span class='muted'>“{e(figure)}” isn't in the source</span>"))
+            if c.get("overstated"):
+                fixes.append(("warn", "Stated more strongly than the source", f"{sentence}<br><span class='muted'>{e(c['overstated'])} The source: “{e(c.get('quote') or '')}”</span>"))
             if c.get("too_close"):
                 fixes.append(("warn", "Very close to the source's wording", sentence))
             if c.get("mixed"):

@@ -92,6 +92,7 @@ class ClaimLog:
             "document": document or self.entries.get(sentence, {}).get("document"),
             "misquote": bool(verdict.get("misquote")),
             "too_close": bool(verdict.get("too_close")),
+            "overstated": verdict.get("overstated"),  # how the sentence goes further than the source
             "wrong_numbers": verdict.get("wrong_numbers") or [],
             "changes": verdict.get("changes") or [],
             "mixed": verdict.get("mixed"),

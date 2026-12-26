@@ -26,6 +26,41 @@ function sourceOf(address) {
   }
 }
 
+// Referee asks for a page to be saved from the browser (a Scout find on a site that blocks programs, which
+// lets a browser in): http://localhost:8000/save?url=…&project=…&scout=…. The tab goes to the page, and once
+// it has loaded (past any "checking your browser" page), it's saved to the project, as Save for later would.
+const saving = new Set();   // tabs already being saved
+chrome.tabs.onUpdated.addListener(async (tabId, change, tab) => {
+  // A tab opened at the link reports it as its URL, not always as a change.
+  const link = change.url || (change.status === "loading" ? tab?.url : "");
+  if (!link || !link.startsWith(`${SERVER}/save?`) || saving.has(tabId)) return;
+  saving.add(tabId);
+  setTimeout(() => saving.delete(tabId), 90000);
+  const asked = new URL(link);
+  const url = asked.searchParams.get("url");
+  if (!url) return;
+  await chrome.tabs.update(tabId, { url });
+  const ready = await loaded(tabId);
+  if (!ready) return;
+  const result = await saveForLater(ready, asked.searchParams.get("project") || "");
+  const scout = asked.searchParams.get("scout");
+  if (result.ok && scout) await post("scout/saved", { id: scout }).catch(() => null);
+});
+
+// The tab once its page has loaded and isn't a bot check ("Just a moment…"), or null after a minute.
+async function loaded(tabId) {
+  for (let i = 0; i < 60; i++) {
+    await new Promise((done) => setTimeout(done, 1000));
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) return null;
+    if (tab.status === "complete" && !tab.url.startsWith(SERVER) && !/just a moment|attention required|checking your browser/i.test(tab.title || "")) {
+      await new Promise((done) => setTimeout(done, 1500));   // let the page finish drawing its text
+      return chrome.tabs.get(tabId).catch(() => null);
+    }
+  }
+  return null;
+}
+
 chrome.tabs.onUpdated.addListener(async (tabId, change) => {
   if (!change.url || !change.url.startsWith(`${SERVER}/open?`)) return;
   const opening = new URL(change.url);
@@ -291,7 +326,7 @@ async function forgetOne(url) {
 // Forget everything captured, on the server and in the saved pages list.
 // "Save for later": keep the page in the current project permanently, capturing it first if
 // it wasn't captured (e.g. outside a Focus or writing session).
-async function saveForLater(tab) {
+async function saveForLater(tab, project = "") {
   if (!tab?.url || isSkipped(tab.url)) return { ok: false, reason: "Referee never saves this kind of page." };
   try {
     const stored = await fetch(`${SERVER}/sources`, { headers: HEADERS }).then((r) => r.json());
@@ -307,7 +342,7 @@ async function saveForLater(tab) {
       }
       if (entry.status !== "saved" && entry.status !== "already") return { ok: false, reason: entry.reason || "Couldn't read this page." };
     }
-    return await post("sources/keep", { url: tab.url });
+    return await post("sources/keep", project ? { url: tab.url, project } : { url: tab.url });
   } catch {
     return { ok: false, reason: "The Referee server isn't running." };
   }

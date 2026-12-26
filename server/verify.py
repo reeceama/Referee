@@ -85,7 +85,13 @@ Rules:
   holds by combining the two (each backs part of it), or null. Use it only when no single passage
   supports the whole claim.
 - "disagrees" is the number of another passage that points the opposite way to your chosen one
-  (supports where it contradicts, or the reverse), or null if none does."""
+  (supports where it contradicts, or the reverse), or null if none does.
+- "weaker": when a passage backs the claim except that the sentence states it more strongly (a cause
+  where the passage reports an association or correlation; "proves" or "shows" where it says
+  "suggests" or "may"; "all" or "always" where it says "most" or "often"; a general claim where the
+  passage reports one sample), give the label "neutral", set "passage" and "quote" to that passage
+  and its wording, and set "weaker" to one short sentence saying how the sentence goes further than
+  the passage. Otherwise null."""
 
 
 class Verdict(BaseModel):
@@ -95,6 +101,7 @@ class Verdict(BaseModel):
     quote: str
     disagrees: Optional[int] = None
     together_with: Optional[int] = None
+    weaker: Optional[str] = None
 
 
 # Local models write slowly (about 6 tokens a second for Qwen 3 14B on an M1), and copying the
@@ -457,6 +464,11 @@ def _verified(sentence, candidates, threshold, use_cache=True):
     label = result.label
     confidence = result.confidence
     index = result.passage
+    # Backed, but stated more strongly than the source: shown as backed, with a warning, so the
+    # citation is still added.
+    overstated = (getattr(result, "weaker", None) or "").strip() if label == "neutral" else ""
+    if overstated:
+        label = "supports"
     if label not in ("supports", "contradicts") or confidence < threshold:
         return None
     if not isinstance(index, int) or not 1 <= index <= len(candidates):
@@ -492,6 +504,7 @@ def _verified(sentence, candidates, threshold, use_cache=True):
         "quote": quote,
         "confidence": confidence,
         "label": label,
+        "overstated": overstated or None,
         "score": chosen.get("score"),
         "page": chosen.get("page"),  # PDFs only: the page the passage starts on
         "time": chosen.get("time"),  # videos only: the second the passage starts at
