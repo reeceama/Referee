@@ -352,7 +352,7 @@ class Scout:
                  add: Callable[[str, str, Dict], Dict], context: Callable[[str], List[Dict]] = lambda project: []):
         self.path, self.sources, self.search, self.projects, self.add = path, sources, search, projects, add
         # The project's own writing besides its sources ({"name": "your write-up", "text": ...}): its
-        # notes, and the write-up Linesman watches. Searched from, and compared against.
+        # notes. Searched from, and compared against.
         self.context = context
         self.lock = threading.Lock()
         try:

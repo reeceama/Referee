@@ -335,8 +335,8 @@ struct NotionView: View {
 }
 
 
-/// AI apps connected to Referee's MCP server, so a chat can search the reading and notes and use Scout,
-/// VAR and Linesman. Connecting adds Referee to that app's own settings, keeping the rest.
+/// AI apps connected to Referee's MCP server, so a chat can search the reading and notes and use Scout
+/// and VAR. Connecting adds Referee to that app's own settings, keeping the rest.
 struct AIAppsSection: View {
     @State private var apps: [[String: Any]] = []
     @State private var setup = ""
@@ -373,7 +373,7 @@ struct AIAppsSection: View {
                 Text(problem).font(Scaled.style(11, .regular)).foregroundStyle(.red).padding(.horizontal, 4)
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("Lets a chat search your reading and notes, and use Scout, VAR and Linesman. It stays on this Mac, and Referee needs to be open. Other apps that use MCP servers:")
+                Text("Lets a chat search your reading and notes, and use Scout and VAR. It stays on this Mac, and Referee needs to be open. Other apps that use MCP servers:")
                     .font(Scaled.style(11, .regular)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Button(copied == "setup" ? "Copied" : "Copy setup") { copy(setup, "setup") }

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Referee's main window: one sidebar for every part of it, instead of a window each.
 enum Section: String, CaseIterable, Identifiable {
-    case library, evidence, notes, meetings, calendar, aiUse = "ai-use", scout, linesman, varTrainer = "var", settings
+    case library, evidence, notes, meetings, calendar, aiUse = "ai-use", scout, varTrainer = "var", settings
 
     /// The sections listed together at the top of the sidebar; Settings sits at the bottom.
     static let main: [Section] = [.library, .evidence, .notes, .meetings, .calendar, .aiUse]
@@ -15,7 +15,6 @@ enum Section: String, CaseIterable, Identifiable {
     var promise: String {
         switch self {
         case .scout: return "New papers near your reading, from arXiv and journals, as a weekly digest. One click saves one to your Library."
-        case .linesman: return "A diary of your analysis: the models you fit and the changes you make, each with a line on why, feeding your meetings' decisions."
         case .varTrainer: return "Practice for your viva: Referee asks you to state definitions, give examples and explain steps from your own write-up, and comes back to your weak spots."
         default: return ""
         }
@@ -35,7 +34,6 @@ enum Section: String, CaseIterable, Identifiable {
         case .calendar: return "Calendar"
         case .aiUse: return "AI Use"
         case .scout: return "Scout"
-        case .linesman: return "Linesman"
         case .varTrainer: return "VAR"
         case .settings: return "Settings"
         }
@@ -50,7 +48,6 @@ enum Section: String, CaseIterable, Identifiable {
         case .calendar: return "calendar"
         case .aiUse: return "sparkles"
         case .scout: return "binoculars"
-        case .linesman: return "flag"
         case .varTrainer: return "tv"
         case .settings: return "gearshape"
         }
@@ -211,8 +208,7 @@ struct MainWindow: View {
     // A section that isn't in this release (one remembered from a test build), or one hidden for this project,
     // opens the first section still shown.
     private var current: Section {
-        guard let found = Section(rawValue: section), found != .linesman || Section.soon.contains(found),
-              !hidden.contains(found.rawValue) else { return fallback }
+        guard let found = Section(rawValue: section), !hidden.contains(found.rawValue) else { return fallback }
         return found
     }
 
@@ -317,7 +313,6 @@ struct MainWindow: View {
         case .aiUse: AIUseView()
         case .varTrainer: VARView()
         case .scout: ScoutView().id(model.project)
-        case .linesman: EmptyPage(symbol: item.symbol, title: "\(item.title): coming soon", message: item.promise)
         case .settings: SettingsView(model: model, embedded: true)
         }
     }

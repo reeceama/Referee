@@ -2,6 +2,22 @@
 
 What changed in each release of Referee, newest first. Releases are numbered (`v1.0.0`), and downloaded copies of Referee for Mac update themselves to the latest one.
 
+## 1.2.0 (26 December 2026, `v1.2.0`)
+
+- **Scout**: papers, articles, code, datasets and talks for each project, found from your reading and notes and sorted by kind. Right-click to add one to the Library, or dismiss it with an optional reason, which Scout learns from; dismissed finds can be put back. Optional email digests. Paused until switched on.
+- **AI apps**: connect Claude, ChatGPT and Codex, Claude Code or LM Studio in Settings → Integrations → AI apps, or copy the setup for another app. A chat can then search your reading and notes, check a claim, log AI use, and use Scout and VAR, for the current project.
+- **Deadlines in your calendar**: project due dates, named deadlines and tasks marked as submissions go into a calendar of their own, "Referee", with two alerts chosen in Settings → Calendar (two weeks and one week before, at 9:00, to start with). A task's **Submission** switch and the Calendar's new deadline make a submission; task reminders can go to the calendar too, so Fantastical shows them.
+- **Todoist deadlines** show in the Calendar on their day, apart from the day to do the task.
+- **The next deadline** shows under the project's name until only the project's own due date is left.
+- **Hide for This Project**: right-click a section in the sidebar to hide it for the current project. A line such as "2 hidden" under the sections shows them again.
+- **AI use**: import entries from the export files Claude and ChatGPT let you download. The disclosure updates itself, has a **Refresh log** button, and can leave out Referee's own entry; it no longer says you reviewed what Referee flagged. Edits are no longer lost or overwritten while the disclosure refreshes.
+- **Apple Pages**: documents in Pages are checked as you write, with the results in a small panel beside Pages. Nothing is written into the document.
+- **Past feedback**: keep feedback on past work by project, with what you changed, and see the points that keep coming up.
+- **GitHub**: VAR practises on a linked repository as a study set of its own. A repository's README can be checked in Evidence, and your share of its commits shows beside the reflection.
+- **Search** finds tasks, deadlines, past feedback and reflection answers.
+- **Alfred**: Referee's commands under one keyword, "rf", as in Raycast, which gains a Scout command.
+- Referee is for Mac only: the Windows instructions and Word helper are gone.
+
 ## 1.1.4 (21 November 2026, `v1.1.4`)
 
 - **Tasks carry more detail for your to-do app.** A task's Details set its deadline and when you plan to do it (Todoist's date, Things' When), which can repeat, apart from each other, as Todoist does; and its duration, priority (P1 red, P2 orange, P3 blue, or none), labels, section, the flag, and reminders (minutes before, or arriving at or leaving a place, picked with the Mac's map search). Each app takes what it has: Todoist all of it (reminders at a place need Todoist Pro), Things the date and tags, Reminders priority, the flag and a remind-me time, and Notion priority and labels when the database has those columns. What an app can't hold is written into the task's notes. The same Details are in the Calendar's new task, under More.

@@ -173,7 +173,7 @@ The `raycast` folder is a Raycast extension: Search Referee and Quick Capture (o
 
 ### AI apps
 
-Referee includes an MCP server (`server/referee_mcp.py`), so a chat in an AI app can search your reading and notes, check a claim, log AI use, and use Scout, VAR and Linesman, for the project selected in Referee. Connect an app in Settings → Integrations → AI apps:
+Referee includes an MCP server (`server/referee_mcp.py`), so a chat in an AI app can search your reading and notes, check a claim, log AI use, and use Scout and VAR, for the project selected in Referee. Connect an app in Settings → Integrations → AI apps:
 
 - **Claude** (the Mac app), **ChatGPT and Codex** (the ChatGPT Mac app and Codex, not ChatGPT on the web) and **LM Studio** (local models): Connect adds Referee to that app's own MCP settings and keeps everything else there, with a copy of the file as it was beside it. Restart the app afterwards.
 - **Claude Code**: Connect runs `claude mcp add` for you; without Claude Code installed, copy the command to run later.
